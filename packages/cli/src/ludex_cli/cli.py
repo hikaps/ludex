@@ -28,6 +28,7 @@ from ludex.acquire import acquire_game, download_game, format_acquired, job_repo
 from ludex.jobs import Job, eta_seconds, list_jobs, progress, progress_line, stop_job
 from ludex.playtime import Played, describe_played, epoch, play_stats
 from ludex.actions import list_actions, run_action
+from ludex.game_tabs import PAGE_LIMIT, fetch_game_tab, get_game_tab, list_game_tabs, page_data
 from ludex.launch import install_game, launch_game, prepare_install, prepare_launch
 from ludex.details import fetch_missing_details, games_without_details
 from ludex.library import resolve_game, export_games, dismiss_review, get_game, list_games, list_genres, list_review, merge_games, run_import
@@ -123,6 +124,13 @@ def _parser() -> argparse.ArgumentParser:
     action.add_argument("action", nargs="?", help="PLUGIN:ID of the action to run (omit to list them)")
     action.add_argument("--store", help="store whose copy to use when the action is offered for several")
     action.add_argument("--dry-run", action="store_true", help="show the command and do not start it")
+
+    tab = commands.add_parser("tab", help="list the tabs plugins add to a game's page, or print one page of a tab (read-only)")
+    tab.add_argument("game", help="game id or title")
+    tab.add_argument("tab", nargs="?", help="PLUGIN:ID of the tab to print (omit to list them)")
+    tab.add_argument("--store", help="store whose copy to use when the tab is offered for several")
+    tab.add_argument("--query", default="", help="filter the rows (searchable tabs only)")
+    tab.add_argument("--page", type=int, default=1, help=f"page number, {PAGE_LIMIT} rows each (default 1)")
 
     install = commands.add_parser("install", help="ask the owning store's client to install a game you own")
     install.add_argument("game", nargs="?", help="game id or title")
@@ -938,6 +946,36 @@ def _cmd_action(args: argparse.Namespace) -> tuple[object, str]:
     return data, f"started {info.label} (job {job.id}); log: {job.log}"
 
 
+def _cmd_tab(args: argparse.Namespace) -> tuple[object, str]:
+    sources, _ = load_providers()
+    paths = state_paths()
+    conn = connect(paths.database)
+    try:
+        game_id = resolve_game(conn, args.game)
+        config_for = lambda store, account: get_account(paths, f"{store}:{account}").config
+        tabs = list_game_tabs(conn, sources, game_id, config_for, get_prefix_root(conn, paths.root / "prefixes"))
+    finally:
+        conn.close()
+    if args.tab is None:
+        items = [{"tab": f"{t.plugin}:{t.id}", "title": t.title, "store": t.store, "searchable": t.searchable} for t in tabs]
+        return {"id": game_id, "tabs": items}, "\n".join(f"{i['tab']}  {i['title']}" for i in items) or "no tabs for this game"
+    if args.page < 1:
+        raise LudexError("invalid_page", "page must be 1 or more")
+    plugin, _, tab_id = args.tab.partition(":")
+    info = get_game_tab(tabs, plugin, tab_id, args.store)
+    page = fetch_game_tab(sources, info, args.query, (args.page - 1) * PAGE_LIMIT)
+    data = {"id": game_id, "tab": f"{info.plugin}:{info.id}", "store": info.store, "page": args.page} | page_data(page)
+    lines = []
+    for block in page.blocks:
+        if hasattr(block, "columns"):
+            lines += ["\t".join(block.columns), *("\t".join(r.cells) for r in block.rows)]
+        else:
+            lines += [f"{label}: {value}" for label, value in block.fields]
+    if page.more:
+        lines.append(f"more: --page {args.page + 1}")
+    return data, "\n".join(lines) or "No results."
+
+
 def _cmd_gui(args: argparse.Namespace) -> tuple[object, str]:
     try:
         from ludex_gui.app import main as run_gui
@@ -1053,6 +1091,7 @@ _HANDLERS = {
     ("game", "set"): _cmd_game_set,
     ("launch", None): _cmd_launch,
     ("action", None): _cmd_action,
+    ("tab", None): _cmd_tab,
     ("gui", None): _cmd_gui,
 }
 

@@ -63,7 +63,8 @@ ApplicationWindow {
         go(sections[(sections.indexOf(section) + step + sections.length) % sections.length])
     }
     function goBack() {
-        if (gameOpen) backend.closeGame()
+        if (gameOpen && gamePage.tabOpen) gamePage.closeTab()
+        else if (gameOpen) backend.closeGame()
         else backend.clearStatus()
     }
     // The game that was running has quit: bring the launcher back in front and give it the keyboard and pad.

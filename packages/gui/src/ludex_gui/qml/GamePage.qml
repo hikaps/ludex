@@ -8,6 +8,15 @@ Item {
     readonly property var game: backend.current
     readonly property bool installed: game.installed === true
     readonly property bool running: (game.running || "") !== ""
+    readonly property var tabs: backend.gameTabs
+    property int openTab: -1   // -1 is the game itself, n is the nth plugin tab
+    readonly property bool tabOpen: openTab >= 0 && openTab < tabs.length
+    onTabsChanged: openTab = -1
+    onOpenTabChanged: if (openTab >= 0) Qt.callLater(() => backButton.forceActiveFocus(Qt.TabFocusReason))
+    function closeTab() {
+        openTab = -1
+        Qt.callLater(focusDefault)
+    }
     signal back()
     focus: visible
     function focusDefault() {
@@ -45,9 +54,10 @@ Item {
     LaunchOptions { id: options }
     MatchDialog { id: matcher }
 
-    Btn { id: backButton; text: "‹  Back"; x: 24; y: 20; onClicked: page.back() }
+    Btn { id: backButton; text: "‹  Back"; x: 24; y: 20; onClicked: page.tabOpen ? page.closeTab() : page.back() }
 
     Flickable {
+        visible: !page.tabOpen
         anchors.fill: parent
         anchors.topMargin: 72
         contentHeight: content.implicitHeight + 48
@@ -171,6 +181,24 @@ Item {
                     }
                 }
 
+                Flow {
+                    id: tabBar
+                    objectName: "tabBar"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 8
+                    visible: page.tabs.length > 0
+                    Repeater {
+                        model: page.tabs
+                        delegate: Btn {
+                            required property var modelData
+                            required property int index
+                            objectName: "tab-" + index
+                            text: modelData.title
+                            onClicked: page.openTab = index
+                        }
+                    }
+                }
                 Txt {
                     Layout.fillWidth: true
                     Layout.topMargin: 8
@@ -215,6 +243,48 @@ Item {
                         text: modelData.store + ":" + modelData.storeId + "   " + modelData.account + (modelData.removed ? "   removed" : "")
                         color: modelData.removed ? Theme.muted : Theme.text
                         font.pixelSize: Theme.small
+                    }
+                }
+            }
+        }
+    }
+
+    // One plugin tab, full width, over the game page. Back (or B) returns to the game.
+    Item {
+        objectName: "tabPage"
+        visible: page.tabOpen
+        anchors.fill: parent
+        anchors.topMargin: 72
+
+        Txt {
+            id: tabHeader
+            x: 32
+            width: parent.width - 64
+            text: page.tabOpen ? (game.title || "") + "  \u00b7  " + page.tabs[page.openTab].title : ""
+            font.pixelSize: Theme.title
+            font.bold: true
+            elide: Text.ElideRight
+        }
+        Flickable {
+            anchors.fill: parent
+            anchors.topMargin: tabHeader.height + 12
+            contentHeight: tabBody.implicitHeight + 48
+            clip: true
+            ScrollBar.vertical: ScrollBar {}
+
+            Column {
+                id: tabBody
+                x: 32
+                width: parent.width - 64
+                Repeater {
+                    model: page.tabs
+                    delegate: GameTabView {
+                        required property var modelData
+                        required property int index
+                        objectName: "tabView-" + index
+                        tab: modelData
+                        width: tabBody.width
+                        visible: page.openTab === index
                     }
                 }
             }
