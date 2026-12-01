@@ -214,7 +214,7 @@ offset, limit)``: ``query`` is ``""`` unless the tab is searchable, ``offset`` c
 and ``limit`` is the most rows the page may hold (50). It returns a ``TabPage(blocks, more, total)``: up
 to 5 blocks, each a ``ViewTable`` or ``ViewDetail`` validated as in views (row actions name this plugin's
 ``commands``), with at most ``limit`` table rows altogether and at most 20 fields per detail; ``more``
-says a next page exists and ``total`` (or ``None``) is the number of matching rows across all pages. The
+says a next page exists (a page with more must be full: exactly ``limit`` table rows, as the next offset is one page on) and ``total`` (or ``None``) is the number of matching rows across all pages. The
 same rules as ``search`` apply: bounded responses, verified TLS, fixed secret-free ``LudexError``
 messages (any other exception is reported as ``tab_failed`` without its text).
 

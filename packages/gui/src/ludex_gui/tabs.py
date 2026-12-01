@@ -25,6 +25,7 @@ class TabController(QObject):
         self._page: TabPage | None = None
         self._query = ""
         self._offset = 0
+        self._wanted = 0
         self._error = ""
         self._busy = ""  # "loading" or "running"
         self._loaded = False
@@ -89,11 +90,11 @@ class TabController(QObject):
 
     @Slot()
     def load(self) -> None:
-        self._fetch(self._offset)
+        self._fetch(self._wanted)
 
     @Slot(str)
     def search(self, query: str) -> None:
-        if self._info.searchable and query.strip() != self._query:
+        if self._info.searchable and self._busy != "running" and query.strip() != self._query:
             self._query = query.strip()
             self._fetch(0)
 
@@ -109,6 +110,7 @@ class TabController(QObject):
 
     def _fetch(self, offset: int) -> None:
         """Start a fetch; a newer one replaces a running one, whose answer is then ignored."""
+        self._wanted = offset  # Refresh retries what was asked for, even when it failed
         self._generation += 1
         generation = self._generation
         self._page, self._error, self._busy, self._loaded = None, "", "loading", False

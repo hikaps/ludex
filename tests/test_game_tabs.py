@@ -147,14 +147,14 @@ def test_invalid_pages_are_rejected(page):
 
 def test_a_valid_page_with_a_row_action_round_trips_to_plain_data():
     commands = (Command("mark", "m", lambda c, a: CommandResult(None)),)
-    page = TabPage((ViewDetail((("k", "v"),)), ViewTable(("A",), (ViewRow("1", ("x",), (ViewAction("Go", "mark", ("1",)),)),))), True, 9)
+    page = TabPage((ViewDetail((("k", "v"),)), ViewTable(("A",), (ViewRow("1", ("x",), (ViewAction("Go", "mark", ("1",)),)),))), False, 9)
     sources, tab, _ = _fetch_with(page, commands=commands)
     assert page_data(fetch_game_tab(sources, tab)) == {
         "blocks": [
             {"kind": "detail", "fields": [["k", "v"]]},
             {"kind": "table", "columns": ["A"], "rows": [{"id": "1", "cells": ["x"], "actions": [{"label": "Go", "command": "mark", "args": ["1"]}]}]},
         ],
-        "more": True,
+        "more": False,
         "total": 9,
     }
 
@@ -186,3 +186,20 @@ def test_get_game_tab_names_unknown_and_ambiguous_tabs(conn):
         get_game_tab(tabs, "couch", "t")
     assert info.value.code == "tab_ambiguous"
     assert get_game_tab(tabs, "couch", "t", store="heroic").store == "heroic"
+
+
+def test_a_page_that_says_more_must_be_full_so_clients_can_step_by_a_page():
+    sources, tab, _ = _fetch_with(TabPage((_rows(10),), more=True))
+    with pytest.raises(LudexError) as info:
+        fetch_game_tab(sources, tab)
+    assert info.value.code == "invalid_tab_result"
+    sources, tab, _ = _fetch_with(TabPage((_rows(PAGE_LIMIT),), more=True))
+    assert fetch_game_tab(sources, tab).more is True
+
+
+def test_an_endless_tab_list_is_cut_off_instead_of_hanging_the_game_page(conn):
+    import itertools
+
+    endless = lambda s, i, c: (GameTab(f"t{n}", "T", empty) for n in itertools.count())
+    tabs = list_game_tabs(conn, {"loop": plugin("loop", endless)}, 1)
+    assert len([t for t in tabs if t.store == "steam"]) == 5

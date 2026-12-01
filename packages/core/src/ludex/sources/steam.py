@@ -18,6 +18,7 @@ from urllib.parse import quote, urlsplit
 
 import json
 import re
+import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -217,11 +218,13 @@ def _when(entry: dict[str, Any]) -> str:
 def achievements_tab(config: Mapping[str, str], app_id: str, *, client: httpx.Client | None = None, base_url: str = DEFAULT_BASE_URL) -> GameTab:
     """The Achievements tab of one app: one Web API call (made on first use and kept), then paged and searched locally."""
     cache: list[list[dict[str, Any]]] = []
+    lock = threading.Lock()
 
     def page(request: TabRequest) -> TabPage:
-        if not cache:
-            cache.append(_achievements(config, app_id, client, base_url))
-        everything = cache[0]
+        with lock:  # a second request during the first load waits for it instead of calling Steam again
+            if not cache:
+                cache.append(_achievements(config, app_id, client, base_url))
+            everything = cache[0]
         if not everything:
             return TabPage((ViewDetail((("Achievements", "This game has no achievements."),)),), False, 0)
         needle = request.query.casefold()

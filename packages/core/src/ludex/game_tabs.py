@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+from itertools import islice
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -57,11 +58,11 @@ def _offered(
             continue
         try:
             extra = {"config": config() if name == store else {}} if _wants(provider, "config") else {}
-            tabs = list(provider.game_tabs(store, store_id, context(), **extra))
+            tabs = list(islice(provider.game_tabs(store, store_id, context(), **extra), _MAX_PER_COPY))
         except (Exception, SystemExit):  # a broken plugin adds nothing; it must not break the game page
             continue
         seen: set[str] = set()
-        for tab in tabs[:_MAX_PER_COPY]:
+        for tab in tabs:
             if _valid(tab) and tab.id not in seen:
                 seen.add(tab.id)
                 found.append((name, tab))
@@ -128,7 +129,7 @@ def _valid_page(page: object, provider: Provider, limit: int) -> bool:
                 return False
         else:
             return False
-    return rows <= limit
+    return rows <= limit and (not page.more or rows == limit)  # clients step by a whole page
 
 
 def fetch_game_tab(sources: Mapping[str, Provider], tab: TabInfo, query: str = "", offset: int = 0) -> TabPage:
