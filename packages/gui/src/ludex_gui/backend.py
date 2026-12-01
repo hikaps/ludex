@@ -35,6 +35,7 @@ from ludex.metadata import (
 from ludex.paths import StatePaths
 from ludex.playtime import Played, describe_played, epoch
 from ludex.running import running_games
+from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
 from ludex.refresh import get_auto_refresh, refresh_all
@@ -42,6 +43,7 @@ from ludex.runners import find_runners
 from ludex.storage import connect, writer_lock
 
 from .settings import SettingsController
+from .tabs import TabController
 from .views import ViewController, plain
 from .work import run_async
 
@@ -105,6 +107,7 @@ class Backend(QObject):
     activityChanged = Signal()
     gameExited = Signal()  # a game that was running has quit: the launcher should take the focus back
     reviewChanged = Signal()
+    tabsChanged = Signal()
 
     def __init__(
         self,
@@ -136,6 +139,8 @@ class Backend(QObject):
         self._fetch_stop = threading.Event()
         self._count = 0
         self._current: dict[str, Any] = {}
+        self._tabs: list[TabController] = []  # the open game's plugin tabs; kept while the same game is refreshed
+        self._tab_key: tuple = ()
         self._hits: dict[str, dict[str, Any]] = {}
         self._hit_rows: list[dict[str, Any]] = []
         self._searching = False
@@ -206,6 +211,9 @@ class Backend(QObject):
     def _get_running_jobs(self) -> int:
         return self._running_jobs
 
+    def _get_tabs(self) -> list[QObject]:
+        return self._tabs
+
     def _get_views(self) -> list[QObject]:
         return self._views
 
@@ -247,6 +255,7 @@ class Backend(QObject):
     activity = Property("QVariantMap", _get_activity, notify=activityChanged)
     logo = Property(str, lambda self: QUrl.fromLocalFile(str(resources.files("ludex_gui") / "assets" / "ludex.svg")).toString(), constant=True)
     views = Property("QVariantList", _get_views, constant=True)
+    gameTabs = Property("QVariantList", _get_tabs, notify=tabsChanged)
     gameModel = Property(QObject, _get_games, constant=True)
     settingsController = Property(QObject, _get_settings, constant=True)
     refreshing = Property(bool, _get_busy, notify=busyChanged)
@@ -434,7 +443,7 @@ class Backend(QObject):
             "ownership": [{"store": o["store"], "storeId": str(o["store_id"]), "account": str(o["account"]), "removed": bool(o["removed"])} for o in game["ownership"]],
             "stores": ", ".join(sorted({o["store"] for o in live})),
             "installed": any(c in self._keys for c in copies),
-            "actions": [{"plugin": a.plugin, "id": a.id, "label": a.label, "store": a.store} for a in list_actions(self._conn, self._sources, game_id)],
+            "actions": [{"plugin": a.plugin, "id": a.id, "label": a.label, "store": a.store} for a in list_actions(self._conn, self._sources, game_id, self._config_for, get_prefix_root(self._conn, self._prefix_root))],
             "playStores": self._play_stores(game_id, any(c in self._keys for c in copies), game["ownership"]),
             "played": describe_played(self._played.get(game_id)),
             "coverUrl": self._covers.get(game_id, ""),
@@ -446,11 +455,33 @@ class Backend(QObject):
             "matchedUrl": matched["url"] if matched else "",
             "running": what,
         }
+        self._sync_tabs(game_id)
         self.currentChanged.emit()
         if not quiet:
             self.requestCover(game_id)
             if found is None:
                 self._fetch_details(game_id)
+
+    def _sync_tabs(self, game_id: int) -> None:
+        """Offer the plugins' tabs for the game; a refresh of the same game keeps its tabs (and what they loaded)."""
+        infos = list_game_tabs(self._conn, self._sources, game_id, self._config_for, get_prefix_root(self._conn, self._prefix_root))
+        key = (game_id, *((i.plugin, i.id, i.store, i.store_id) for i in infos))
+        if key == self._tab_key:
+            return
+        self._drop_tabs()
+        self._tab_key = key
+        self._tabs = [TabController(self._paths, self._sources, info, self) for info in infos]
+        for tab in self._tabs:
+            tab.notice.connect(self.notify)
+        self.tabsChanged.emit()
+
+    def _drop_tabs(self) -> None:
+        old, self._tabs, self._tab_key = self._tabs, [], ()
+        for tab in old:
+            tab.retire()
+            tab.deleteLater()
+        if old:
+            self.tabsChanged.emit()
 
     def _settings_copy(self, game_id: int) -> tuple[str, str, str, str]:
         """(store, store_id, account, title) of the copy whose launch settings apply: one a provider keeps in a folder."""
@@ -575,6 +606,7 @@ class Backend(QObject):
     @Slot()
     def closeGame(self) -> None:
         self._current = {}
+        self._drop_tabs()
         self.currentChanged.emit()
 
     def _fetch_details(self, game_id: int) -> None:
@@ -625,7 +657,10 @@ class Backend(QObject):
     def runAction(self, game_id: int, plugin: str, action_id: str, store: str) -> None:  # noqa: N802 (Qt)
         """Run an action a plugin offers for the game (a button on its page); the job log keeps its output."""
         try:
-            info, _, job = run_action(self._conn, self._sources, game_id, plugin, action_id, store or None, self._paths.database.parent / "logs")
+            info, _, job = run_action(
+                self._conn, self._sources, game_id, plugin, action_id, store or None, self._paths.database.parent / "logs",
+                config_for=self._config_for, prefix_root=get_prefix_root(self._conn, self._prefix_root),
+            )
         except LudexError as exc:
             self.notify(exc.message, True)
             return

@@ -19,3 +19,4 @@ ReviewDialog ReviewDialog.qml
 AddAccount AddAccount.qml
 Toggle Toggle.qml
 OnScreenKeyboard OnScreenKeyboard.qml
+GameTabView GameTabView.qml

@@ -31,6 +31,7 @@ calls what is declared (``Provider.capabilities`` lists them):
 - ``views``: ``views``, below.
 - ``cover``: ``cover``, below.
 - ``cover_by_title``: ``cover_by_title``, below.
+- ``game_tabs``: ``game_tabs``, below.
 
 An owned-only provider needs nothing else. ``API_VERSION`` changes only when an existing field
 changes meaning; adding a capability field is compatible and does not change it. A provider whose
@@ -147,6 +148,15 @@ an action or a call that is invalid or raises is skipped, never shown. The core 
 as a background job of kind ``action`` (see ``ludex.jobs``), with output in the job log, and never adds
 the game's credentials to it. The user starts it by hand: it is not run during import or refresh.
 
+Game context (optional): declare a ``context`` parameter on ``actions`` to receive a ``GameContext`` for the copy:
+its ``title``, the ``folder`` the game is installed in, the Wine ``prefix`` it runs in (each ``None`` when unknown)
+and the user's launch options (``executable``, ``args``, ``env``, ``runner``; see ``ludex game set``). The folder
+and prefix come from the owning store's plugin through ``game_location(config, store_id)``, which returns a
+``GameLocation`` (either field may be ``None``) or raises ``SourceError``; a store plugin that declares only
+``game_folder`` supplies the folder. A prefix the user set wins; otherwise the store's own; otherwise, when a
+Proton runner is set, the one ludex creates for the game. ``game_location`` is read live, never stored, and is
+not a capability by itself.
+
 Acquiring (optional): ``acquire(request, report)`` gets a ``AcquireRequest`` (store id, title, and a
 ``destination`` directory the core created) and does the whole job itself: download, unpack, or
 drive an official client. It calls ``report(message, done=None, total=None)`` with short progress lines
@@ -189,6 +199,24 @@ runs an action. Everything is plain text (no markup, no links the frontend opens
 block, so frontends call it off their UI thread, and the same rules as ``search`` apply: bounded
 responses, verified TLS, fixed secret-free ``LudexError`` messages (any other exception is reported
 as ``view_failed`` without its text). Actions run like commands and must not prompt or print.
+
+Game tabs (optional): ``game_tabs(store, store_id, context)`` returns the ``GameTab``s the plugin adds to
+one owned copy's game page, whichever plugin owns the copy (as ``actions``); ``context`` is that copy's
+``GameContext``. Declare ``settings`` to receive the plugin's settings, and ``config`` to receive the owning
+account's configuration, passed only to the plugin of the copy's own store (``store`` equals the plugin's
+name) and ``{}`` otherwise. Like ``actions`` it runs when a game is shown: keep it cheap, local and free of
+network, and return an empty sequence when nothing applies (at most 5 tabs per copy; a tab or a call that
+is invalid or raises is skipped). A ``GameTab`` has an ``id`` (lowercase letters, digits and ``-``, unique
+within the plugin), a one-line ``title``, ``searchable`` (the frontend then offers a search box) and
+``fetch(request)``. Frontends show the tabs as buttons on the game page, in plugin-name order, each opening a full-width page, and
+call ``fetch`` only when the user opens a tab, off their UI thread. ``fetch`` gets a ``TabRequest(query,
+offset, limit)``: ``query`` is ``""`` unless the tab is searchable, ``offset`` counts rows already shown
+and ``limit`` is the most rows the page may hold (50). It returns a ``TabPage(blocks, more, total)``: up
+to 5 blocks, each a ``ViewTable`` or ``ViewDetail`` validated as in views (row actions name this plugin's
+``commands``), with at most ``limit`` table rows altogether and at most 20 fields per detail; ``more``
+says a next page exists (a page with more must be full: exactly ``limit`` table rows, as the next offset is one page on) and ``total`` (or ``None``) is the number of matching rows across all pages. The
+same rules as ``search`` apply: bounded responses, verified TLS, fixed secret-free ``LudexError``
+messages (any other exception is reported as ``tab_failed`` without its text).
 
 Errors raised by ``fetch`` must carry a fixed, secret-free message: never include API keys,
 tokens, or URLs with query strings.
@@ -331,10 +359,49 @@ class View:
 
 
 @dataclass(frozen=True, slots=True)
+class TabRequest:
+    query: str = ""
+    offset: int = 0
+    limit: int = 50
+
+
+@dataclass(frozen=True, slots=True)
+class TabPage:
+    blocks: tuple[ViewTable | ViewDetail, ...] = ()
+    more: bool = False  # another page follows
+    total: int | None = None  # matching rows across all pages, when known
+
+
+@dataclass(frozen=True, slots=True)
+class GameTab:
+    id: str
+    title: str
+    fetch: Callable[[TabRequest], TabPage]
+    searchable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class GameAction:
     id: str
     label: str
     argv: Sequence[str]  # absolute executable first; run without a shell
+
+
+@dataclass(frozen=True, slots=True)
+class GameLocation:
+    folder: Path | None = None  # where the store installed the game
+    prefix: Path | None = None  # the Wine prefix the store's own client runs it in
+
+
+@dataclass(frozen=True, slots=True)
+class GameContext:
+    title: str
+    folder: Path | None = None
+    prefix: Path | None = None
+    executable: str | None = None
+    args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+    runner: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,10 +442,12 @@ class Provider:
     cover: Callable[..., bytes | None] | None = None
     actions: Callable[..., Sequence[GameAction]] | None = None
     cover_by_title: Callable[..., bytes | None] | None = None
+    game_location: Callable[[Mapping[str, str], str], GameLocation] | None = None
+    game_tabs: Callable[..., Sequence[GameTab]] | None = None
 
     @property
     def capabilities(self) -> tuple[str, ...]:
-        found = (("owned", self.fetch), ("installed", self.installed), ("search", self.search), ("metadata", self.metadata), ("match", self.match), ("launch", self.launch_url or self.launch_command or self.game_folder), ("install", self.install_url or self.install_command), ("playtime", self.playtime), ("running", self.running), ("acquire", self.acquire), ("commands", self.commands or None), ("views", self.views or None), ("cover", self.cover), ("actions", self.actions), ("cover_by_title", self.cover_by_title))
+        found = (("owned", self.fetch), ("installed", self.installed), ("search", self.search), ("metadata", self.metadata), ("match", self.match), ("launch", self.launch_url or self.launch_command or self.game_folder), ("install", self.install_url or self.install_command), ("playtime", self.playtime), ("running", self.running), ("acquire", self.acquire), ("commands", self.commands or None), ("views", self.views or None), ("cover", self.cover), ("actions", self.actions), ("cover_by_title", self.cover_by_title), ("game_tabs", self.game_tabs))
         return tuple(name for name, value in found if value is not None)
 
 

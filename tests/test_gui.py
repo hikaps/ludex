@@ -1395,3 +1395,126 @@ def test_launch_options_scroll_in_a_short_window_and_the_pad_can_leave_the_envir
     qapp.processEvents()
     assert window.activeFocusItem() is args
     launcher.backend.closeDown()
+
+
+def _tab_world(tmp_path, rows: int = 120):
+    from ludex.plugins import GameTab, TabPage
+
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("steam", "7", "Hades"), OwnedGame("steam", "8", "Doom")], store="steam")
+    conn.close()
+    calls = []
+
+    def fetch(request):
+        calls.append(request)
+        names = [f"row {i}" for i in range(rows) if request.query in f"row {i}"]
+        chunk = names[request.offset:request.offset + request.limit]
+        table = ViewTable(("Name",), tuple(ViewRow(n, (n,)) for n in chunk))
+        return TabPage((table,), request.offset + len(chunk) < len(names), len(names))
+
+    couch = Provider("couch", "c", (), game_tabs=lambda store, store_id, context: [GameTab("rows", "Rows", fetch, searchable=True)] if store_id == "7" else [])
+    return paths, calls, couch
+
+
+def test_the_game_page_has_no_tab_bar_unless_a_plugin_adds_tabs(qapp, tmp_path):
+    paths, calls, couch = _tab_world(tmp_path)
+    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    window = launcher.window
+    window.show()
+    launcher.backend.openGame(2)
+    _until(qapp, lambda: _find_item(window.contentItem(), "tabBar") is not None)
+    assert launcher.backend.gameTabs == [] and _find_item(window.contentItem(), "tabBar").isVisible() is False
+    launcher.backend.openGame(1)
+    _until(qapp, lambda: _find_item(window.contentItem(), "tabBar").isVisible())
+    assert len(launcher.backend.gameTabs) == 1 and calls == []  # nothing is fetched until the tab is opened
+    launcher.backend.closeDown()
+
+
+def test_a_plugin_tab_opens_as_a_sub_page_loads_pages_searches_and_back_returns(qapp, tmp_path):
+    paths, calls, couch = _tab_world(tmp_path)
+    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    window = launcher.window
+    window.show()
+    launcher.backend.openGame(1)
+    _until(qapp, lambda: _find_item(window.contentItem(), "tabBar").isVisible())
+    page = _find_item(window.contentItem(), "tabPage")
+    assert page.isVisible() is False
+    _click(window, "tab-0")
+    tab = launcher.backend.gameTabs[0]
+    _until(qapp, lambda: page.isVisible() and tab.property("loaded"))
+    assert _find_item(window.contentItem(), "tabView-0").isVisible()
+    assert tab.property("rangeText") == "Showing 1–50 of 120" and tab.property("canNext") and not tab.property("canPrevious")
+    tab.nextPage()
+    _until(qapp, lambda: tab.property("loaded") and calls[-1].offset == 50)
+    assert tab.property("rangeText") == "Showing 51–100 of 120" and tab.property("canPrevious")
+    tab.search("row 11")
+    _until(qapp, lambda: tab.property("loaded") and calls[-1].query == "row 11")
+    assert calls[-1].offset == 0 and tab.property("rangeText") == "Showing 1–11 of 11" and not tab.property("canNext")
+    assert [r["id"] for r in tab.property("blocks")[0]["rows"]][:2] == ["row 11", "row 110"]
+    QMetaObject.invokeMethod(window, "goBack", Qt.ConnectionType.DirectConnection)  # what Escape and the pad's B call
+    _until(qapp, lambda: not page.isVisible())
+    assert launcher.backend.current.get("gameId") == 1  # the game stays open
+    QMetaObject.invokeMethod(window, "goBack", Qt.ConnectionType.DirectConnection)
+    _until(qapp, lambda: launcher.backend.current.get("gameId") is None)
+    launcher.backend.closeDown()
+
+
+def _lock_is_free(paths) -> bool:
+    from ludex.storage import writer_lock
+
+    try:
+        with writer_lock(paths.import_lock):
+            return True
+    except LudexError:
+        return False
+
+
+def test_a_tab_row_action_asks_first_then_runs_the_plugin_command(qapp, tmp_path):
+    from ludex.plugins import Command, CommandResult, GameTab, TabPage, ViewAction
+
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("steam", "7", "Hades")], store="steam")
+    conn.close()
+    marker = tmp_path / "marked"
+    ran = []
+
+    def run(context, args):
+        ran.append(tuple(args))
+        marker.write_text("x")
+        return CommandResult({"ok": True}, "marked")
+
+    def fetch(request):
+        return TabPage((ViewTable(("Name",), (ViewRow("row 0", ("row 0",), (ViewAction("Mark", "mark", ("row 0",)),)),)),))
+
+    couch = Provider("couch", "c", (), commands=(Command("mark", "m", run),),
+                     game_tabs=lambda store, store_id, context: [GameTab("rows", "Rows", fetch)])
+    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    launcher.backend.openGame(1)
+    tab = launcher.backend.gameTabs[0]
+    tab.ensureLoaded()
+    _until(qapp, lambda: tab.property("loaded"))
+    assert tab.confirmText(0, 0, 0) == "Mark: row 0?\nRuns couch mark."
+    assert tab.runAction(tab.property("generation") + 1, 0, 0, 0) is False
+    _until(qapp, lambda: _lock_is_free(paths))  # opening the game may still be fetching details under the import lock
+    assert tab.runAction(tab.property("generation"), 0, 0, 0) is True
+    _until(qapp, lambda: marker.exists())
+    assert ran == [("row 0",)]
+    launcher.backend.closeDown()
+
+
+def test_a_tab_answer_that_arrives_after_the_page_moved_on_is_dropped(qapp, tmp_path):
+    paths, calls, couch = _tab_world(tmp_path)
+    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    backend = launcher.backend
+    backend.openGame(1)
+    tab = backend.gameTabs[0]
+    tab.ensureLoaded()
+    backend.closeGame()  # the controller is retired; its answer must not touch it
+    _until(qapp, lambda: len(calls) == 1)
+    for _ in range(20):
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert backend.gameTabs == []
+    backend.closeDown()
