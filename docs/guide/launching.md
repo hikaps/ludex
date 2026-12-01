@@ -54,6 +54,8 @@ Plugins can offer extra actions for a game, for example a split-screen launcher.
 ludex action "Some Game"                          # list them
 ludex action "Some Game" couch:split --dry-run    # show the command
 ludex action "Some Game" couch:split              # run it as a background job
+ludex tab "Some Game"                             # list a game's plugin tabs (Steam: achievements)
+ludex tab "Some Game" steam:achievements --page 2
 ```
 
 The GUI lists them under **More** next to Play.

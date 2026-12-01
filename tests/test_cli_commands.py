@@ -849,3 +849,32 @@ def test_action_lists_then_runs_what_a_plugin_offers_for_a_game(world: World, ca
     assert code == 0 and json.loads(out)["data"]["job"]["target"] == "couch:split:fake:1"
     code, _, err = run(capsys, "--json", "action", "Portal", "couch:nope")
     assert code != 0 and json.loads(err)["error"]["code"] == "unknown_action"
+
+
+def test_tab_lists_then_pages_what_a_plugin_offers_for_a_game(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from ludex.plugins import GameTab, TabPage, ViewRow, ViewTable
+
+    world.catalogs["alice"] = [("1", "Portal")]
+    add(capsys, monkeypatch, "main", "alice")
+    assert run(capsys, "import", "main")[0] == 0
+
+    def fetch(request):
+        rows = [f"row {i}" for i in range(120)]
+        chunk = rows[request.offset:request.offset + request.limit]
+        return TabPage((ViewTable(("Name",), tuple(ViewRow(n, (n,)) for n in chunk)),), request.offset + len(chunk) < len(rows), len(rows))
+
+    couch = Provider("couch", "Rows", (), game_tabs=lambda store, store_id, context: [GameTab("rows", "Rows", fetch, searchable=True)])
+    fake = Provider("fake", "Fake store", (), fetch=lambda config: FetchResult([], True, "fake"))
+    monkeypatch.setattr("ludex_cli.cli.load_providers", lambda: ({"fake": fake, "couch": couch}, {}))
+    code, out, _ = run(capsys, "--json", "tab", "Portal")
+    assert code == 0 and json.loads(out)["data"]["tabs"] == [{"tab": "couch:rows", "title": "Rows", "store": "fake", "searchable": True}]
+    assert run(capsys, "tab", "Portal")[1].strip() == "couch:rows  Rows"
+    code, out, _ = run(capsys, "--json", "tab", "Portal", "couch:rows", "--page", "3")
+    data = json.loads(out)["data"]
+    assert code == 0 and data["page"] == 3 and len(data["blocks"][0]["rows"]) == 20 and data["more"] is False and data["total"] == 120
+    code, out, _ = run(capsys, "tab", "Portal", "couch:rows")
+    assert out.splitlines()[0] == "Name" and out.splitlines()[-1] == "more: --page 2"
+    code, _, err = run(capsys, "--json", "tab", "Portal", "couch:rows", "--page", "0")
+    assert code != 0 and json.loads(err)["error"]["code"] == "invalid_page"
+    code, _, err = run(capsys, "--json", "tab", "Portal", "couch:nope")
+    assert code != 0 and json.loads(err)["error"]["code"] == "unknown_tab"

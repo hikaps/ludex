@@ -18,6 +18,7 @@ from urllib.parse import quote, urlsplit
 
 import json
 import re
+import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,7 +28,7 @@ import httpx
 import vdf
 
 from .. import __version__
-from ..plugins import MAX_COVER_BYTES, ConfigField, FetchResult, GameLocation, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError
+from ..plugins import MAX_COVER_BYTES, ConfigField, FetchResult, GameContext, GameLocation, GameTab, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError, TabPage, TabRequest, ViewDetail, ViewRow, ViewTable
 from .procs import command_lines
 from .steam_cache import cached_games
 
@@ -61,16 +62,20 @@ def _read_body(response: httpx.Response) -> bytes:
     return b"".join(chunks)
 
 
-def _request(client: httpx.Client, base_url: str, params: dict[str, str]) -> bytes:
-    url = f"{base_url.rstrip('/')}/IPlayerService/GetOwnedGames/v0001/"
+def _request(client: httpx.Client, base_url: str, params: dict[str, str], path: str = "IPlayerService/GetOwnedGames/v0001/", also: tuple[int, ...] = (), headers: dict[str, str] | None = None) -> bytes:
+    url = f"{base_url.rstrip('/')}/{path}"
     try:
-        with client.stream("GET", url, params=params) as response:
+        with client.stream("GET", url, params=params, headers=headers) as response:
             status = response.status_code
+            if status == 403 and 403 in also:  # Steam answers a private profile with 403 and says so in the body
+                body = _read_body(response)
+                if b"not public" in body.lower():
+                    return body
             if status in (401, 403):
                 raise SourceError("steam_auth_failed", "Steam rejected the API key or SteamID")
             if status == 429:
                 raise SourceError("steam_rate_limited", "Steam rate limit reached; try again later")
-            if status != 200:
+            if status != 200 and status not in also:
                 raise SourceError("steam_unavailable", "Steam is unavailable")
             return _read_body(response)
     except httpx.HTTPError:
@@ -144,6 +149,101 @@ def fetch_owned(
         headers={"User-Agent": f"ludex/{__version__}"},
     ) as own:
         return _parse(_request(own, base_url, params))
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def _line(value: object) -> str:
+    return _CONTROL.sub(" ", value).strip() if isinstance(value, str) else ""
+
+
+def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client | None, base_url: str) -> list[dict[str, Any]]:
+    """The player's achievements for one app, unlocked newest first and then locked in Steam's order."""
+    api_key = config.get("api_key")
+    steam_id = config.get("steam_id")
+    if not steam_id:
+        try:
+            steam_id = _detect_steam_id(_steam_dir(config))
+        except SourceError:
+            steam_id = None
+    if not (isinstance(api_key, str) and _API_KEY.fullmatch(api_key) and isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id)):
+        raise SourceError("invalid_config", "steam_id must be 17 digits and api_key 32 hex characters")
+    params = {"appid": app_id, "steamid": steam_id, "l": "english", "format": "json"}
+    headers = {"x-webapi-key": api_key}  # a header keeps the key out of URLs that clients may log
+    path = "ISteamUserStats/GetPlayerAchievements/v1/"
+    if client is not None:
+        body = _request(client, base_url, params, path, (400, 403), headers)
+    else:
+        with httpx.Client(
+            timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0),
+            follow_redirects=False,
+            trust_env=False,
+            headers={"User-Agent": f"ludex/{__version__}"},
+        ) as own:
+            body = _request(own, base_url, params, path, (400, 403), headers)
+    try:
+        stats = json.loads(body)["playerstats"]
+    except (ValueError, KeyError, TypeError):
+        raise _bad_response() from None
+    if not isinstance(stats, dict):
+        raise _bad_response()
+    entries = stats.get("achievements")
+    if entries is None:
+        error = str(stats.get("error", "")).lower()
+        if "not public" in error:
+            raise SourceError("profile_private", "Steam returned no achievements; set Game details to public in your Steam privacy settings")
+        if stats.get("success") is False and "no stats" not in error:
+            raise SourceError("steam_unavailable", "Steam is unavailable")
+        return []  # a game without achievements
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise _bad_response()
+    found = []
+    for index, entry in enumerate(entries):
+        unlocked = entry.get("achieved") == 1
+        stamp = entry.get("unlocktime")
+        when = int(stamp) if unlocked and isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0 else 0
+        name = _line(entry.get("name")) or _line(entry.get("apiname")) or f"Achievement {index + 1}"
+        found.append({"id": str(index), "name": name, "description": _line(entry.get("description")), "unlocked": unlocked, "when": when})
+    found.sort(key=lambda e: (not e["unlocked"], -e["when"]))
+    return found
+
+
+def _when(entry: dict[str, Any]) -> str:
+    if not entry["unlocked"]:
+        return "Locked"
+    if not entry["when"]:
+        return "Unlocked"
+    try:
+        return datetime.fromtimestamp(entry["when"], timezone.utc).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError):
+        return "Unlocked"
+
+
+def achievements_tab(config: Mapping[str, str], app_id: str, *, client: httpx.Client | None = None, base_url: str = DEFAULT_BASE_URL) -> GameTab:
+    """The Achievements tab of one app: one Web API call (made on first use and kept), then paged and searched locally."""
+    cache: list[list[dict[str, Any]]] = []
+    lock = threading.Lock()
+
+    def page(request: TabRequest) -> TabPage:
+        with lock:  # a second request during the first load waits for it instead of calling Steam again
+            if not cache:
+                cache.append(_achievements(config, app_id, client, base_url))
+            everything = cache[0]
+        if not everything:
+            return TabPage((ViewDetail((("Achievements", "This game has no achievements."),)),), False, 0)
+        needle = request.query.casefold()
+        shown = [e for e in everything if not needle or needle in e["name"].casefold() or needle in e["description"].casefold()]
+        chunk = shown[request.offset:request.offset + request.limit]
+        unlocked = sum(1 for e in everything if e["unlocked"])
+        rows = tuple(ViewRow(e["id"], (e["name"], e["description"] or "-", _when(e))) for e in chunk)
+        return TabPage(
+            (ViewDetail((("Unlocked", f"{unlocked} of {len(everything)}"),)), ViewTable(("Achievement", "Description", "Unlocked"), rows)),
+            request.offset + len(chunk) < len(shown),
+            len(shown),
+        )
+
+    return GameTab("achievements", "Achievements", page, searchable=True)
 
 
 def _load_vdf(path: Path, limit: int = _MAX_VDF_BYTES) -> dict[str, Any]:
@@ -445,6 +545,13 @@ def game_location(config: Mapping[str, str], store_id: str) -> GameLocation:
     return fallback
 
 
+def game_tabs(store: str, store_id: str, context: GameContext, config: Mapping[str, str]) -> list[GameTab]:
+    """Steam's own games get an Achievements tab when the account has a Web API key."""
+    if store != "steam" or not (store_id.isascii() and store_id.isdigit() and len(store_id) <= 12) or not config.get("api_key"):
+        return []
+    return [achievements_tab(config, str(int(store_id)))]
+
+
 PLUGIN = Provider(
     name="steam",
     help="Steam library: Web API with a key (full, needs public game details), otherwise the local Steam folder (installed and cached licensed games)",
@@ -464,4 +571,5 @@ PLUGIN = Provider(
     install_url=lambda store_id: f"steam://install/{quote(store_id, safe='')}",
     launch_url=lambda store_id: f"steam://rungameid/{quote(store_id, safe='')}",
     game_location=game_location,
+    game_tabs=game_tabs,
 )

@@ -6,6 +6,7 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ### Added
 
+- **plugins, cli, gui:** a provider can contribute `game_tabs(store, store_id, context)`: tabs for a game, fetched only when opened, one page of up to 50 rows at a time, optionally searchable, and with row actions that run the plugin's commands. The game page shows a button per tab and opens it as a full-width page (Back, Esc or the controller's B returns to the game); `ludex tab GAME [PLUGIN:ID] [--query Q] [--page N]` is the CLI equivalent. `API_VERSION` stays 3. The bundled `steam` plugin uses it for an **Achievements** tab when the account has a Web API key (it needs public game details).
 - **plugins:** an `actions` function that declares a `context` parameter receives a `GameContext`: the game's installed `folder`, its Wine `prefix` and the user's launch options. Store plugins supply them through the new optional `game_location(config, store_id)`, which `steam` (library folder and Proton prefix), `epic` and `heroic` now implement; a prefix set with `ludex game set` wins. `API_VERSION` stays 3.
 
 ### Fixed
