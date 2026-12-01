@@ -126,6 +126,9 @@ ColumnLayout {
                     Layout.fillWidth: true
                     implicitHeight: cells.implicitHeight + 20
                     color: index % 2 ? Theme.surface : Theme.surface2
+                    activeFocusOnTab: true  // so the D-pad can step through the rows and the page scrolls along
+                    border.width: activeFocus ? 2 : 0
+                    border.color: Theme.text
                     RowLayout {
                         id: cells
                         anchors.fill: parent

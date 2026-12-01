@@ -62,11 +62,15 @@ def _read_body(response: httpx.Response) -> bytes:
     return b"".join(chunks)
 
 
-def _request(client: httpx.Client, base_url: str, params: dict[str, str], path: str = "IPlayerService/GetOwnedGames/v0001/", also: tuple[int, ...] = ()) -> bytes:
+def _request(client: httpx.Client, base_url: str, params: dict[str, str], path: str = "IPlayerService/GetOwnedGames/v0001/", also: tuple[int, ...] = (), headers: dict[str, str] | None = None) -> bytes:
     url = f"{base_url.rstrip('/')}/{path}"
     try:
-        with client.stream("GET", url, params=params) as response:
+        with client.stream("GET", url, params=params, headers=headers) as response:
             status = response.status_code
+            if status == 403 and 403 in also:  # Steam answers a private profile with 403 and says so in the body
+                body = _read_body(response)
+                if b"not public" in body.lower():
+                    return body
             if status in (401, 403):
                 raise SourceError("steam_auth_failed", "Steam rejected the API key or SteamID")
             if status == 429:
@@ -165,10 +169,11 @@ def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client |
             steam_id = None
     if not (isinstance(api_key, str) and _API_KEY.fullmatch(api_key) and isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id)):
         raise SourceError("invalid_config", "steam_id must be 17 digits and api_key 32 hex characters")
-    params = {"appid": app_id, "key": api_key, "steamid": steam_id, "l": "english", "format": "json"}
+    params = {"appid": app_id, "steamid": steam_id, "l": "english", "format": "json"}
+    headers = {"x-webapi-key": api_key}  # a header keeps the key out of URLs that clients may log
     path = "ISteamUserStats/GetPlayerAchievements/v1/"
     if client is not None:
-        body = _request(client, base_url, params, path, (400,))
+        body = _request(client, base_url, params, path, (400, 403), headers)
     else:
         with httpx.Client(
             timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0),
@@ -176,7 +181,7 @@ def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client |
             trust_env=False,
             headers={"User-Agent": f"ludex/{__version__}"},
         ) as own:
-            body = _request(own, base_url, params, path, (400,))
+            body = _request(own, base_url, params, path, (400, 403), headers)
     try:
         stats = json.loads(body)["playerstats"]
     except (ValueError, KeyError, TypeError):

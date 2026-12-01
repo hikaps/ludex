@@ -282,6 +282,7 @@ def test_achievements_list_unlocked_newest_first_then_locked_with_a_summary():
     assert [r.cells for r in table.rows] == [("New", "Newest", "2024-03-09"), ("Old", "-", "2023-11-14"), ("Locked one", "Not yet", "Locked")]
     assert page.more is False and page.total == 3
     request = requests[0]
+    assert request.headers["x-webapi-key"] == KEY and KEY not in str(request.url)
     assert request.url.path.endswith("/ISteamUserStats/GetPlayerAchievements/v1/")
     assert request.url.params["appid"] == "220" and request.url.params["l"] == "english"
     _page(tab, "new")
@@ -316,6 +317,7 @@ def test_a_game_without_achievements_says_so():
         (200, {"playerstats": {"error": "Profile is not public", "success": False}}, "profile_private"),
         (200, {"playerstats": {"error": "boom", "success": False}}, "steam_unavailable"),
         (403, {}, "steam_auth_failed"),
+        (403, {"playerstats": {"error": "Profile is not public", "success": False}}, "profile_private"),
         (429, {}, "steam_rate_limited"),
         (500, {}, "steam_unavailable"),
         (200, ["not", "a", "dict"], "steam_bad_response"),
