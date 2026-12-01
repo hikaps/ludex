@@ -4,6 +4,8 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-01
+
 ### Added
 
 - **plugins, cli, gui:** a provider can contribute `game_tabs(store, store_id, context)`: tabs for a game, fetched only when opened, one page of up to 50 rows at a time, optionally searchable, and with row actions that run the plugin's commands. The game page shows a button per tab and opens it as a full-width page (Back, Esc or the controller's B returns to the game); `ludex tab GAME [PLUGIN:ID] [--query Q] [--page N]` is the CLI equivalent. `API_VERSION` stays 3. The bundled `steam` plugin uses it for an **Achievements** tab when the account has a Web API key (it needs public game details).
