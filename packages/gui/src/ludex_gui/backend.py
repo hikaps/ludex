@@ -687,13 +687,15 @@ class Backend(QObject):
             if quit_:
                 self.gameExited.emit()
 
-    def _handoff_expired(self, game_id: int, launch: int) -> None:
+    def _handoff_expired(self, game_id: int, launch: int, store: str) -> None:
         """The client was asked to start the game and nothing ever showed it running."""
         if self._handoff.get(game_id) != launch:  # seen running, cancelled, or asked again since
             return
         del self._handoff[game_id]
         self._show_activity()
-        self.notify(f"{self._title_of(game_id)} did not start: no sign of it running", True)
+        provider = self._sources.get(store)
+        hung = provider is not None and any(c.name == "restart-client" for c in provider.commands)  # a client that ignores requests until restarted
+        self.notify(f"{self._title_of(game_id)} did not start: no sign of it running" + (f"; if {store} is stuck, run: ludex {store} restart-client" if hung else ""), True)
 
     def _title_of(self, game_id: int) -> str:
         try:
@@ -726,7 +728,7 @@ class Backend(QObject):
             self._launches += 1
             launch = self._launches
             self._handoff[game_id] = launch
-            QTimer.singleShot(HANDOFF_MS, self, lambda: self._handoff_expired(game_id, launch))
+            QTimer.singleShot(HANDOFF_MS, self, lambda: self._handoff_expired(game_id, launch, target.partition(":")[0]))
         else:
             self._by_job[game_id] = _DOING[job.kind]
             self._jobs_seen[job.id] = job.state

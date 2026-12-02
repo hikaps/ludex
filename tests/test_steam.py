@@ -336,3 +336,49 @@ def test_an_oversize_achievement_body_is_refused():
     with pytest.raises(SourceError) as info:
         _page(_tab(respond(content=b"x" * (MAX_BODY_BYTES + 1))))
     assert info.value.code == "steam_bad_response"
+
+
+def _client(tmp_path, monkeypatch, comm="steam"):
+    import subprocess, sys
+    import ludex.sources.steam as steam_mod
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    pidfile = tmp_path / "steam.pid"
+    pidfile.write_text(f"{child.pid}\n")
+    monkeypatch.setattr(steam_mod, "_PID_FILE", str(pidfile))
+    real = steam_mod.Path
+
+    class _Path(type(real())):
+        def read_text(self, *a, **k):
+            return comm + "\n" if str(self).endswith("/comm") else super().read_text(*a, **k)
+
+    monkeypatch.setattr(steam_mod, "Path", _Path)
+    return child
+
+
+def test_restart_client_stops_the_client_named_by_the_pid_file(tmp_path, monkeypatch):
+    child = _client(tmp_path, monkeypatch)
+    try:
+        result = PLUGIN.commands[0].run(None, [])
+        assert child.wait(timeout=5) is not None
+        assert result.data == {"stopped": True, "killed": False}
+    finally:
+        child.kill()
+
+
+def test_restart_client_leaves_a_process_that_is_not_steam_alone(tmp_path, monkeypatch):
+    child = _client(tmp_path, monkeypatch, comm="python")
+    try:
+        result = PLUGIN.commands[0].run(None, [])
+        assert result.data == {"stopped": False} and child.poll() is None
+    finally:
+        child.kill()
+
+
+def test_restart_client_without_a_running_steam_does_nothing(tmp_path, monkeypatch):
+    import ludex.sources.steam as steam_mod
+
+    monkeypatch.setattr(steam_mod, "_PID_FILE", str(tmp_path / "missing.pid"))
+    assert PLUGIN.commands[0].run(None, []).data == {"stopped": False}
+    with pytest.raises(SourceError):
+        PLUGIN.commands[0].run(None, ["now"])

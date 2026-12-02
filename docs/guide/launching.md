@@ -60,6 +60,10 @@ ludex tab "Some Game" steam:achievements --page 2
 
 The GUI lists them under **More** next to Play.
 
+## When Steam ignores launches
+
+A Steam client that has run for a long time can keep its window working but stop acting on `steam://` requests: ludex hands over the game, reports `launched`, and nothing starts. `ludex steam restart-client` stops the running client (it asks, then kills after 15 seconds); the next launch starts Steam again. The GUI names the command in its "did not start" notice.
+
 ## Jobs, running state and play time
 
 - Everything ludex starts in the background (`play`, `install`, `download`, `action`, plugin `service`s) is a job with a state, a log and, when known, progress. The GUI **Jobs** page lists them and can stop one.

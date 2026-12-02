@@ -937,6 +937,20 @@ def test_a_game_that_never_shows_up_stops_starting_with_a_notice(qapp, tmp_path,
     backend.closeDown()
 
 
+def test_a_stuck_client_notice_names_the_restart_command_only_when_the_plugin_has_one(qapp, tmp_path, monkeypatch):
+    from ludex.plugins import Command, CommandResult
+
+    launcher, _ = _handed_off(tmp_path, monkeypatch, 30)
+    backend = launcher.backend
+    backend.launch(1)
+    _until(qapp, lambda: backend.activity == {})
+    assert "restart-client" not in backend.status
+    backend._sources["heroic"] = Provider("heroic", "h", (), commands=(Command("restart-client", "x", lambda c, a: CommandResult({}, "")),))
+    backend.launch(1)
+    _until(qapp, lambda: backend.activity == {} and "ludex heroic restart-client" in backend.status)
+    backend.closeDown()
+
+
 def test_cancel_clears_starting_and_the_old_timer_cannot_end_a_newer_launch(qapp, tmp_path, monkeypatch):
     launcher, _ = _handed_off(tmp_path, monkeypatch, 120)
     backend = launcher.backend
