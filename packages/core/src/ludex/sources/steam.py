@@ -17,9 +17,12 @@ from __future__ import annotations
 from urllib.parse import quote, urlsplit
 
 import json
+import os
 import re
+import signal
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,7 +31,7 @@ import httpx
 import vdf
 
 from .. import __version__
-from ..plugins import MAX_COVER_BYTES, ConfigField, FetchResult, GameContext, GameLocation, GameTab, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError, TabPage, TabRequest, ViewDetail, ViewRow, ViewTable
+from ..plugins import MAX_COVER_BYTES, Command, CommandContext, CommandResult, ConfigField, FetchResult, GameContext, GameLocation, GameTab, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError, TabPage, TabRequest, ViewDetail, ViewRow, ViewTable
 from .procs import command_lines
 from .steam_cache import cached_games
 
@@ -552,6 +555,49 @@ def game_tabs(store: str, store_id: str, context: GameContext, config: Mapping[s
     return [achievements_tab(config, str(int(store_id)))]
 
 
+_PID_FILE = "~/.steam/steam.pid"
+_STOP_WAIT_S = 15.0
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()[:1] != ["Z"]  # a zombie has exited
+    except OSError:
+        return False
+
+
+def restart_client(context: CommandContext, args: Sequence[str]) -> CommandResult:
+    """Stop the running Steam client so the next launch starts it fresh.
+
+    A long-running client can stop acting on ``steam://`` requests (they are accepted and ignored) while its
+    window keeps working; only a new client handles them again. The pid comes from Steam's own pid file and
+    must still be a process named ``steam``. It is asked to quit (SIGTERM) and killed if it has not after 15 s.
+    """
+    if args:
+        raise SourceError("usage", "restart-client takes no arguments")
+    try:
+        pid = int(Path(_PID_FILE).expanduser().read_text().strip())
+        name = Path(f"/proc/{pid}/comm").read_text().strip()
+    except (OSError, ValueError):
+        return CommandResult({"stopped": False}, "Steam is not running")
+    if pid <= 1 or name != "steam":
+        return CommandResult({"stopped": False}, "Steam is not running")
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + _STOP_WAIT_S
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    killed = _alive(pid)
+    if killed:
+        os.kill(pid, signal.SIGKILL)
+    return CommandResult({"stopped": True, "killed": killed}, "Steam stopped; the next launch starts it again" + (" (it had to be killed)" if killed else ""))
+
+
 PLUGIN = Provider(
     name="steam",
     help="Steam library: Web API with a key (full, needs public game details), otherwise the local Steam folder (installed and cached licensed games)",
@@ -572,4 +618,5 @@ PLUGIN = Provider(
     launch_url=lambda store_id: f"steam://rungameid/{quote(store_id, safe='')}",
     game_location=game_location,
     game_tabs=game_tabs,
+    commands=(Command("restart-client", "stop the running Steam client; use it when launches are ignored (the next launch starts Steam again)", restart_client),),
 )

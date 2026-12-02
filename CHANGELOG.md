@@ -4,6 +4,10 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **steam, gui:** `ludex steam restart-client` stops a Steam client that accepts `steam://` requests but never starts the game; the launcher's "did not start" notice names it for stores whose plugin offers it.
+
 ## [0.67.0] - 2026-12-01
 
 ### Added
