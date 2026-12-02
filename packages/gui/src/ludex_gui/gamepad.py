@@ -343,6 +343,7 @@ def open_sdl_source() -> Source | None:
     except ImportError:
         return None
     sdl2.SDL_SetHint(sdl2.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, b"1")
+    sdl2.SDL_SetHint(sdl2.SDL_HINT_NO_SIGNAL_HANDLERS, b"1")  # SDL would otherwise turn SIGTERM and SIGINT into a quit event Qt ignores, so the launcher could not be stopped
     if sdl2.SDL_Init(sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         return None
     return _SdlSource(sdl2)

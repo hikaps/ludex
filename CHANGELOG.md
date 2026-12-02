@@ -4,6 +4,10 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- **gui:** with controller support installed the launcher ignored SIGTERM (SDL turned it into a quit event Qt never reads), so stopping it, for example `systemctl stop`, hung until the service manager killed it with SIGABRT and a core dump.
+
 ## [0.67.0] - 2026-12-01
 
 ### Added
