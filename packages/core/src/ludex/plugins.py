@@ -144,7 +144,8 @@ runner (a ``play`` job). The user's per-game ``env`` (``ludex game set``) wins o
 ``WINEPREFIX``/``PROTONPATH`` win over both. It does not apply to games a store client starts from a
 ``launch_url``, and a container such as umu's may filter variables. At most 32 variables: names
 ``[A-Za-z_][A-Za-z0-9_]*``, string values of at most 4096 characters without NUL. A function that raises or
-returns anything else is ignored for that launch, and values are never logged. It declares ``settings`` as
+returns anything else (not a mapping, or values the process cannot encode) is ignored for that launch. The core does not log
+the values, but a game's captured output (the job log) may show them, for example a loader error naming ``LD_PRELOAD``. It declares ``settings`` as
 ``search`` does. It is not a capability of its own.
 
 Actions (optional): ``actions(store, store_id)`` returns the ``GameAction``s the plugin offers for one owned

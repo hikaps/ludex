@@ -243,7 +243,7 @@ def test_a_plugin_launch_env_applies_and_the_users_game_env_wins(conn, windows, 
 
 @pytest.mark.parametrize(
     "result",
-    [{"bad name": "1"}, {"A": 1}, {"A": "x\0y"}, {"A": "x" * 4097}, {f"V{i}": "1" for i in range(33)}, "LD_PRELOAD=x", None],
+    [{"bad name": "1"}, {"A": 1}, {"A": "x\0y"}, {"A": "x" * 4097}, {f"V{i}": "1" for i in range(33)}, "LD_PRELOAD=x", [("A", "1")], {"A": "\ud800"}, None],
 )
 def test_a_launch_env_the_core_cannot_use_is_ignored_as_a_whole(conn, windows, tmp_path, result):
     plan = _env_plan(conn, tmp_path, windows, lambda c, s: result if result is not None else 5, {"U": "1"})
@@ -255,3 +255,17 @@ def test_a_raising_launch_env_does_not_stop_the_launch(conn, windows, tmp_path):
         raise RuntimeError("secret-token")
 
     assert _env_plan(conn, tmp_path, windows, boom).env == {}
+
+
+def test_core_runner_variables_win_over_plugin_and_user_env_and_url_launches_skip_the_hook(conn, windows, tmp_path):
+    from ludex.game_settings import update_settings
+
+    sources, folder, proton = windows
+    update_settings(conn, "local", "g", runner=str(proton), env={"WINEPREFIX": "/user"})
+    hook = Provider("local", "l", (), lambda c: None, game_folder=sources["local"].game_folder, launch_env=lambda c, s: {"WINEPREFIX": "/plugin", "PROTONPATH": "/plugin", "X": "1"})
+    plan = launch_mod.prepare_launch(conn, {"local": hook}, 1, None, lambda *a: {}, tmp_path / "prefixes")
+    assert plan.env["PROTONPATH"] == str(proton) and plan.env["WINEPREFIX"] != "/user" and plan.env["X"] == "1"
+
+    called = []
+    url = Provider("local", "l", (), lambda c: None, launch_url=lambda s: "steam://x", launch_env=lambda c, s: called.append(s) or {"A": "1"})
+    assert launch_mod.prepare_launch(conn, {"local": url}, 1).url == "steam://x" and called == []

@@ -97,12 +97,14 @@ def _plugin_env(provider: Provider, config: Mapping[str, str], store_id: str) ->
         return {}
     try:
         found = provider.launch_env(config, store_id)
+        if not isinstance(found, Mapping) or len(found) > MAX_PLUGIN_ENV:
+            return {}
         env = dict(found)
+        for key, value in env.items():
+            if not (isinstance(key, str) and _ENV_NAME.match(key) and isinstance(value, str) and len(value) <= MAX_ENV_VALUE and "\0" not in value):
+                return {}
+            os.fsencode(value)  # a value the process cannot encode would make the spawn fail
     except Exception:
-        return {}
-    if len(env) > MAX_PLUGIN_ENV or not all(
-        isinstance(k, str) and _ENV_NAME.match(k) and isinstance(v, str) and len(v) <= MAX_ENV_VALUE and "\0" not in v for k, v in env.items()
-    ):
         return {}
     return env
 
