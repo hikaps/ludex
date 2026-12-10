@@ -76,11 +76,11 @@ def test_library_filters_sorts_and_launches_an_installed_game(qapp, tmp_path, mo
     launcher = _launcher(paths, {"steam": steam.PLUGIN}, {("steam", "2")})
     backend = launcher.backend
     assert backend.count == 2
-    backend.setFilter("", "", True, "title", "")
+    backend.setFilter("", "", True, "title", "", False)
     assert backend.count == 1
-    backend.setFilter("had", "", False, "title", "")
+    backend.setFilter("had", "", False, "title", "", False)
     assert backend.count == 1
-    backend.setFilter("", "", True, "title", "")
+    backend.setFilter("", "", True, "title", "", False)
     row = backend.gameModel.index(0, 0)
     ident = next(k for k, v in backend.gameModel.roleNames().items() if v == b"gameId")
     backend.openGame(backend.gameModel.data(row, ident))
@@ -416,9 +416,9 @@ def test_genres_filter_the_grid_and_details_are_fetched_for_every_game_on_reques
     assert backend.fetchingDetails != ""
     _until(qapp, lambda: backend.fetchingDetails == "")
     assert backend.missingDetails == 0 and [(g["genre"], g["games"]) for g in backend.genres] == [("Action", 1), ("Puzzle", 1)]
-    backend.setFilter("", "", False, "title", "puzzle")
+    backend.setFilter("", "", False, "title", "puzzle", False)
     assert backend.count == 1 and backend.gameModel.row(0)["title"] == "Portal"
-    backend.setFilter("", "", False, "title", "")
+    backend.setFilter("", "", False, "title", "", False)
     assert backend.count == 2
     backend.closeDown()
 
@@ -1444,7 +1444,7 @@ def _tab_world(tmp_path, rows: int = 120):
 
 def test_the_game_page_has_no_tab_bar_unless_a_plugin_adds_tabs(qapp, tmp_path):
     paths, calls, couch = _tab_world(tmp_path)
-    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    launcher = _launcher(paths, {"steam": dataclasses.replace(steam.PLUGIN, achievements=None), "couch": couch})
     window = launcher.window
     window.show()
     launcher.backend.openGame(2)
@@ -1656,3 +1656,106 @@ def test_back_to_game_gets_out_of_the_way_when_no_window_of_the_game_can_be_rais
         game.kill()
         game.wait()
         launcher.backend.closeDown()
+
+
+# --- achievements ---------------------------------------------------------------------------------------
+
+
+def _achievement_world(tmp_path):
+    from ludex.plugins import Achievement
+
+    paths = _paths(tmp_path)
+    add_account(paths, "m", "shop", {})
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("shop", "1", "Alpha"), OwnedGame("shop", "2", "Beta"), OwnedGame("shop", "3", "Gamma")], store="shop")
+    conn.close()
+    calls: list[str] = []
+    answers = {
+        "1": [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", None)],
+        "2": [Achievement("a", "Only", "", "2026-01-02T03:04:05Z")],
+        "3": [],
+    }
+
+    def ask(config, store_id):
+        calls.append(store_id)
+        return answers[store_id]
+
+    return paths, calls, Provider("shop", "s", (), achievements=ask)
+
+
+def _rows(backend):
+    model = backend.gameModel
+    return [(model.row(i)["title"], model.row(i)["achievements"]) for i in range(model.rowCount())]
+
+
+def test_the_startup_update_fills_badges_and_sorts_and_filters_by_completion(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend.autoRefresh()  # auto refresh is on; the update follows it
+    _until(qapp, lambda: sorted(calls) == ["1", "2", "3"] and not backend._syncing)
+    backend.setFilter("", "", False, "achievements", "", False)
+    assert _rows(backend) == [("Beta", "1/1"), ("Alpha", "1/2"), ("Gamma", "")]
+    backend.setFilter("", "", False, "title", "", True)
+    assert _rows(backend) == [("Alpha", "1/2")]
+    assert backend.achievementGames == 2
+    backend.closeDown()
+
+
+def test_the_startup_update_is_skipped_when_the_setting_is_off(qapp, tmp_path):
+    from ludex.achievements import set_achievement_sync
+    from ludex.refresh import set_auto_refresh
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    conn = connect(paths.database)
+    set_achievement_sync(conn, False)
+    set_auto_refresh(conn, False)
+    conn.close()
+    launcher = _launcher(paths, {"shop": shop})
+    launcher.backend.autoRefresh()
+    qapp.processEvents()
+    assert calls == [] and launcher.backend._syncing is False
+    launcher.backend.closeDown()
+
+
+def test_the_achievements_tab_reads_the_cache_and_refresh_asks_the_store(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    tab = backend.achievements
+    backend.openGame(1, quiet=True)  # no details fetch: it would hold the import lock the refresh needs
+    assert tab.available is True and tab.progress == "" and calls == []  # offering the tab asks nothing
+    tab.refresh()
+    _until(qapp, lambda: tab.progress == "1/2" and not tab.busy)
+    assert [i["name"] for i in tab.items] == ["First", "Second"] and [i["unlocked"] for i in tab.items] == [True, False]
+    assert tab.items[0]["when"] == "2026-01-02" and tab.items[1]["when"] == "Locked"
+    assert _rows(backend)[0] == ("Alpha", "1/2")  # the badge follows
+    backend.closeDown()
+
+
+def test_the_settings_page_offers_the_startup_update_switch(qapp, tmp_path):
+    from ludex.achievements import get_achievement_sync
+
+    paths, _, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    launcher.backend.settings.setInstant("library", "achievement_sync", "no")
+    conn = connect(paths.database)
+    assert get_achievement_sync(conn) is False
+    conn.close()
+    launcher.backend.closeDown()
+
+
+def test_now_playing_progress_follows_the_cache_and_a_running_update_blocks_refresh(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend._playing = {"gameId": 1, "title": "Alpha", "since": 0}
+    assert backend.nowPlayingAchievements == ""
+    backend.autoRefresh()
+    _until(qapp, lambda: not backend._syncing and len(calls) == 3)
+    assert backend.nowPlayingAchievements == "1/2"  # a game already running when the update finished
+    backend.openGame(1, quiet=True)
+    backend._ach.set_background(True)
+    backend.achievements.refresh()
+    assert backend.achievements.busy is True and calls == ["1", "2", "3"]  # no second ask while the update runs
+    backend.closeDown()

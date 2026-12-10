@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 from importlib import resources
 import threading
+from fractions import Fraction
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -39,11 +40,13 @@ from ludex.running import game_pids, running_games, stop_running_game
 from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
+from ludex.achievements import achievement_summary, sync_achievements, get_achievement_sync
 from ludex.refresh import get_auto_refresh, refresh_all
 from ludex.runners import find_runners
 from ludex.storage import connect, writer_lock
 
 from .settings import SettingsController
+from .achievements import AchievementsController
 from .tabs import TabController
 from .views import ViewController, plain
 from .windows import activate_windows
@@ -55,9 +58,9 @@ COVERS_AT_A_TIME = 2
 REFRESHING = "refreshing accounts…"
 STATUS_MS = 10000  # a message in the status bar goes away after this long (unless work is still going on)
 HANDOFF_MS = 90000  # a store client was asked to start the game (no job to follow): it shows Starting until the game is seen running, cancelled, or this long
-SORTS = ("title", "recent", "playtime", "installed")
+SORTS = ("title", "recent", "playtime", "installed", "achievements")
 _DOING = {"play": "Running", "install": "Installing"}
-_ROLES = ("gameId", "title", "stores", "installed", "played", "coverUrl")
+_ROLES = ("gameId", "title", "stores", "installed", "played", "coverUrl", "achievements")
 
 
 class GameModel(QAbstractListModel):
@@ -130,7 +133,8 @@ class Backend(QObject):
         self.requested_console: bool | None = None  # set by switchMode; app.main restarts into that mode
         self._keys: set[tuple[str, str]] = set()
         self._played: Mapping[int, Played] = {}
-        self._filter = ("", "", False, "title", "")
+        self._filter = ("", "", False, "title", "", False)
+        self._progress: Mapping[int, Any] = {}  # game id -> achievement Progress
         self._status, self._status_error = "", False
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
@@ -169,6 +173,11 @@ class Backend(QObject):
         self._cover_complaints: set[str] = set()
         self._details_tried: set[int] = set()
         self.games = GameModel(self)
+        self._syncing = False
+        self._sync_stop = threading.Event()
+        self._ach = AchievementsController(paths, self._conn, sources, self)
+        self._ach.notice.connect(self.notify)
+        self._ach.updated.connect(self.reload)
         self.settings = SettingsController(paths, self._conn, sources, prefix_root, self)
         self.settings.notice.connect(self.notify)
         self.settings.libraryChanged.connect(self.reload)
@@ -265,7 +274,14 @@ class Backend(QObject):
     nowPlaying = Property("QVariantMap", _get_playing, notify=nowPlayingChanged)  # {gameId, title, since (ms since the epoch)} of the game running longest, or empty
     logo = Property(str, lambda self: QUrl.fromLocalFile(str(resources.files("ludex_gui") / "assets" / "ludex.svg")).toString(), constant=True)
     views = Property("QVariantList", _get_views, constant=True)
+    def _get_playing_achievements(self) -> str:
+        known = self._progress.get(self._playing.get("gameId", -1))
+        return f"{known.unlocked}/{known.total}" if known else ""
+
+    nowPlayingAchievements = Property(str, _get_playing_achievements, notify=libraryChanged)  # separate from nowPlaying: a change there reopens the Now playing screen
+    achievementGames = Property(int, lambda self: len(self._progress), notify=libraryChanged)  # games with achievements cached
     gameTabs = Property("QVariantList", _get_tabs, notify=tabsChanged)
+    achievements = Property(QObject, lambda self: self._ach, constant=True)
     gameModel = Property(QObject, _get_games, constant=True)
     settingsController = Property(QObject, _get_settings, constant=True)
     refreshing = Property(bool, _get_busy, notify=busyChanged)
@@ -319,15 +335,16 @@ class Backend(QObject):
     def reload(self) -> None:
         self._keys = self._installed()
         self._played = self._played_of(self._conn)
+        self._progress = achievement_summary(self._conn)
         self._apply()
 
-    @Slot(str, str, bool, str, str)
-    def setFilter(self, query: str, store: str, installed_only: bool, sort: str, genre: str) -> None:
-        self._filter = (query, store, installed_only, sort if sort in SORTS else "title", genre)
+    @Slot(str, str, bool, str, str, bool)
+    def setFilter(self, query: str, store: str, installed_only: bool, sort: str, genre: str, incomplete: bool) -> None:
+        self._filter = (query, store, installed_only, sort if sort in SORTS else "title", genre, incomplete)
         self._apply()
 
     def _apply(self) -> None:
-        query, store, installed_only, sort, genre = self._filter
+        query, store, installed_only, sort, genre, incomplete = self._filter
         everything = self._list()
         stores = sorted({s for g in everything for s in g["stores"]})
         installed = {g["id"] for g in self._list(only=self._keys)}
@@ -346,13 +363,18 @@ class Backend(QObject):
         games = self._list(**kw) if kw or installed_only else everything
         if installed_only:
             games = [g for g in games if g["id"] in installed]
+        if incomplete:
+            games = [g for g in games if g["id"] in self._progress and self._progress[g["id"]].unlocked < self._progress[g["id"]].total]
         if sort == "installed":
             games = sorted(games, key=lambda g: g["id"] not in installed)
+        elif sort == "achievements":  # most complete first; games without achievements after them, in title order
+            games = sorted(games, key=lambda g: (-Fraction(self._progress[g["id"]].unlocked, self._progress[g["id"]].total), -self._progress[g["id"]].unlocked) if g["id"] in self._progress else (1, 0))
         rows = [
             {
                 "gameId": g["id"], "title": g["title"], "stores": ", ".join(g["stores"]), "installed": g["id"] in installed,
                 "played": describe_played(self._played[g["id"]]) if g["id"] in self._played else "",
                 "coverUrl": self._covers.get(g["id"], ""),
+                "achievements": f"{self._progress[g['id']].unlocked}/{self._progress[g['id']].total}" if g["id"] in self._progress else "",
             }
             for g in games
         ]
@@ -466,6 +488,7 @@ class Backend(QObject):
             "running": what,
         }
         self._sync_tabs(game_id)
+        self._ach.show(game_id)
         self.currentChanged.emit()
         if not quiet:
             self.requestCover(game_id)
@@ -809,7 +832,9 @@ class Backend(QObject):
     def autoRefresh(self) -> None:
         """Refresh the accounts in the background when the user asked for that at start."""
         if get_auto_refresh(self._conn):
-            self.startRefresh(True)
+            self.startRefresh(True)  # its end starts the achievement update
+        else:
+            self._sync_achievements()
 
     @Slot(bool)
     def startRefresh(self, quiet: bool = False) -> None:
@@ -838,6 +863,7 @@ class Backend(QObject):
             if error:
                 self.notify(f"refresh skipped: {error}", True)
                 return
+            self._sync_achievements()
             problems = [f"{r.ref}: {r.error}" for r in results or [] if r.error]
             added, restored, removed = (sum(getattr(r, f) for r in results or []) for f in ("added", "restored", "removed"))
             if problems:
@@ -848,6 +874,48 @@ class Backend(QObject):
                 self.notify("refreshed: no changes")
             elif self._status == REFRESHING:  # a quiet start-up refresh that found nothing: take the message down
                 self.notify("")
+
+        run_async(work, done)
+
+    # --- achievements ---------------------------------------------------------------------------------------
+
+    def _sync_achievements(self) -> None:
+        """Quietly ask the stores about the games that may have new achievements (never asked, played since), when the user allows it."""
+        if self._syncing or not get_achievement_sync(self._conn):
+            return
+        self._syncing = True
+        self._ach.set_background(True)
+        self._sync_stop.clear()
+        paths, sources = self._paths, self._sources
+
+        def work() -> Any:
+            conn = connect(paths.database)
+            try:
+                return sync_achievements(paths, conn, sources, should_stop=self._sync_stop.is_set)
+            except LudexError as exc:
+                if exc.code == "import_in_progress":  # a refresh or a details fetch writes right now; the next start or refresh tries again
+                    return None
+                raise
+            finally:
+                conn.close()
+
+        def done(result: Any, error: str | None) -> None:
+            self._syncing = False
+            self._ach.set_background(False)
+            self.reload()  # each copy is committed on its own, so even an aborted run may have stored answers
+            self._ach.reread()
+            if error is not None:
+                self.notify(f"achievements: {error}", True)
+                return
+            if result is None:
+                return
+            parts = []
+            if result.new:
+                names = ", ".join(f"{n.title}: {n.name}" for n in result.new[:3])
+                parts.append(f"{len(result.new)} new achievements: {names}" + ("…" if len(result.new) > 3 else ""))
+            parts += [f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())]
+            if parts:
+                self.notify("achievements: " + "; ".join(parts) if result.problems else parts[0], bool(result.problems))
 
         run_async(work, done)
 
@@ -1035,5 +1103,6 @@ class Backend(QObject):
 
     @Slot()
     def closeDown(self) -> None:
+        self._sync_stop.set()
         self._poll.stop()
         self._conn.close()

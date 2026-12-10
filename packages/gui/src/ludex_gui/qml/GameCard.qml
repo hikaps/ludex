@@ -10,6 +10,7 @@ Item {
     required property bool installed
     required property string played
     required property string coverUrl
+    required property string achievements
     property bool current: false
     signal opened()
 
@@ -57,6 +58,18 @@ Item {
             anchors.top: art.top
             anchors.right: art.right
             anchors.margins: 8
+        }
+        Rectangle {
+            objectName: "achievementBadge"
+            visible: card.achievements !== ""
+            anchors.top: art.top
+            anchors.left: art.left
+            anchors.margins: 8
+            radius: height / 2
+            color: "#cc000000"
+            width: badge.implicitWidth + 16
+            height: badge.implicitHeight + 6
+            Txt { id: badge; anchors.centerIn: parent; text: "\u2605 " + card.achievements; font.pixelSize: consoleMode ? 14 : Theme.small }
         }
         Btn {
             id: play

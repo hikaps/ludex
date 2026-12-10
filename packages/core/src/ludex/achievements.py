@@ -118,6 +118,21 @@ class SyncResult:
         }
 
 
+def get_achievement_sync(conn: sqlite3.Connection) -> bool:
+    """Whether the GUI updates achievements when it starts (default yes)."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'achievement_sync'").fetchone()
+    return row is None or row["value"] != "0"
+
+
+def set_achievement_sync(conn: sqlite3.Connection, on: bool | None) -> None:
+    """Turn it on or off; ``None`` goes back to the default (on)."""
+    with conn:
+        if on is None or on:
+            conn.execute("DELETE FROM meta WHERE key = 'achievement_sync'")
+        else:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('achievement_sync', '0')")
+
+
 def achievement_summary(conn: sqlite3.Connection) -> dict[int, Progress]:
     """Progress per game with achievements, from each game's best copy (an account's own progress); games without any are left out."""
     best: dict[int, tuple[int, int]] = {}
