@@ -20,3 +20,4 @@ AddAccount AddAccount.qml
 Toggle Toggle.qml
 OnScreenKeyboard OnScreenKeyboard.qml
 GameTabView GameTabView.qml
+RunningPage RunningPage.qml

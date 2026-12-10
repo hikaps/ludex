@@ -16,6 +16,9 @@ ApplicationWindow {
     font.family: Theme.family
 
     property string section: "library"
+    // Console mode shows the running game's screen while one runs and the launcher is in front.
+    property bool showRunning: false
+    readonly property bool runningScreen: consoleMode && showRunning && backend.nowPlaying.gameId !== undefined
     readonly property var libraryPage: section === "installed" ? installedPage : library
     readonly property bool gameOpen: backend.current.gameId !== undefined
 
@@ -74,6 +77,26 @@ ApplicationWindow {
             win.raise()
             win.requestActivate()
         }
+    }
+    Connections {
+        target: backend
+        function onNowPlayingChanged() { win.showRunning = backend.nowPlaying.gameId !== undefined }
+        function onGameRaised(raised) { if (!raised) win.showMinimized() }
+    }
+    // The held Start + Select (gamepad.py): bring the launcher back over the running game, on its screen.
+    function showRunningGame() {
+        if (!consoleMode || backend.nowPlaying.gameId === undefined) return
+        menu.close()
+        showRunning = true
+        if (visibility === Window.Minimized) visibility = Window.FullScreen
+        win.raise()
+        win.requestActivate()
+    }
+    // Raise the game's own window (windows.py); only when that finds none, get out of its way.
+    function backToGame() {
+        showRunning = false
+        if (backend.nowPlaying.gameId === undefined) win.showMinimized()
+        else backend.focusGame(backend.nowPlaying.gameId)
     }
     function playCurrent() {
         if (inPopup(activeFocusItem)) return
@@ -175,6 +198,7 @@ ApplicationWindow {
     RowLayout {
         anchors.fill: parent
         spacing: 0
+        enabled: !win.runningScreen
 
         Rectangle {
             visible: !consoleMode
@@ -374,5 +398,11 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    RunningPage {
+        anchors.fill: parent
+        visible: win.runningScreen
+        onBackToGame: win.backToGame()
     }
 }
