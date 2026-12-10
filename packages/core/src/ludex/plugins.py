@@ -32,6 +32,7 @@ calls what is declared (``Provider.capabilities`` lists them):
 - ``cover``: ``cover``, below.
 - ``cover_by_title``: ``cover_by_title``, below.
 - ``game_tabs``: ``game_tabs``, below.
+- ``achievements``: ``achievements``, below.
 
 An owned-only provider needs nothing else. ``API_VERSION`` changes only when an existing field
 changes meaning; adding a capability field is compatible and does not change it. A provider whose
@@ -237,6 +238,19 @@ says a next page exists (a page with more must be full: exactly ``limit`` table 
 same rules as ``search`` apply: bounded responses, verified TLS, fixed secret-free ``LudexError``
 messages (any other exception is reported as ``tab_failed`` without its text).
 
+Achievements (optional): ``achievements(config, store_id)`` returns the player's ``Achievement``s for one game of the
+plugin's own store: the whole list, never a part. ``config`` is the owning account's configuration (as ``fetch``); declare
+``settings`` to also receive the plugin's settings. An ``Achievement`` has a stable per-game ``id`` (it must not change
+when the store reorders or updates the game), a ``name``, a ``description`` (may be empty), ``unlocked_at`` (a UTC time
+like ``2026-01-02T03:04:05Z`` when unlocked, a fraction dropped, ``""`` when unlocked at an unknown time, ``None`` when locked) and ``hidden``. An empty sequence means the game has
+none. The core caches the answer in the database and replaces a game's cached list only with a complete, valid answer, so
+raise ``SourceError`` (fixed, secret-free message) whenever the list could be partial. A list with more than 1000 entries, a
+repeated or blank ``id`` (kept exactly as given) or an invalid field is rejected whole. Progress is kept per account. ``achievements`` may use the network, like ``fetch``: bounded
+responses, verified TLS, one call per game and no retry loops. A ``SourceError`` whose code ends in ``_rate_limited`` or
+``_auth_failed``, or is ``invalid_config`` or ``profile_private``, stops the core's run for that account; any other code only
+skips that game this time. The core compares successive answers to report new unlocks, so ``unlocked_at`` must not be
+invented for a locked item.
+
 Errors raised by ``fetch`` must carry a fixed, secret-free message: never include API keys,
 tokens, or URLs with query strings.
 """
@@ -400,6 +414,15 @@ class GameTab:
 
 
 @dataclass(frozen=True, slots=True)
+class Achievement:
+    id: str
+    name: str
+    description: str = ""
+    unlocked_at: str | None = None  # UTC like 2026-01-02T03:04:05Z; "" = unlocked at an unknown time; None = locked
+    hidden: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class GameAction:
     id: str
     label: str
@@ -465,10 +488,11 @@ class Provider:
     game_tabs: Callable[..., Sequence[GameTab]] | None = None
     launch_env: Callable[..., Mapping[str, str]] | None = None
     running_pids: Callable[[Mapping[str, str]], Mapping[str, Sequence[int]]] | None = None
+    achievements: Callable[..., Sequence[Achievement]] | None = None
 
     @property
     def capabilities(self) -> tuple[str, ...]:
-        found = (("owned", self.fetch), ("installed", self.installed), ("search", self.search), ("metadata", self.metadata), ("match", self.match), ("launch", self.launch_url or self.launch_command or self.game_folder), ("install", self.install_url or self.install_command), ("playtime", self.playtime), ("running", self.running), ("acquire", self.acquire), ("commands", self.commands or None), ("views", self.views or None), ("cover", self.cover), ("actions", self.actions), ("cover_by_title", self.cover_by_title), ("game_tabs", self.game_tabs))
+        found = (("owned", self.fetch), ("installed", self.installed), ("search", self.search), ("metadata", self.metadata), ("match", self.match), ("launch", self.launch_url or self.launch_command or self.game_folder), ("install", self.install_url or self.install_command), ("playtime", self.playtime), ("running", self.running), ("acquire", self.acquire), ("commands", self.commands or None), ("views", self.views or None), ("cover", self.cover), ("actions", self.actions), ("cover_by_title", self.cover_by_title), ("game_tabs", self.game_tabs), ("achievements", self.achievements))
         return tuple(name for name, value in found if value is not None)
 
 

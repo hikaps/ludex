@@ -72,6 +72,7 @@ ludex account add local games --set path='/mnt/games/*'
 ludex import --all
 ludex ls --installed
 ludex show "Some Game"
+ludex achievements --sync                              # progress for games whose store reports it
 ludex launch "Some Game" --dry-run                     # show the command, don't start it
 ludex --json ls --limit 500 | jq -r '.data.games[].title'
 ludex export --format csv > library.csv
@@ -81,7 +82,7 @@ ludex export --format csv > library.csv
 
 ## Plugins
 
-A plugin is a `Provider` instance exported from a Python entry point in the group `ludex.providers`. It declares the capabilities it supports (owned games, launch, install, installed, search, metadata, acquire, commands, views, actions) and the core only calls what is declared. Plugins report whether an ownership result is complete; the core removes missing games only then. Install one with `ludex plugin add <package, URL or path>`; it runs with your permissions. The [Plugin SDK docs](https://hikaps.github.io/ludex/plugins/) have a quick start and a reference for every capability; the contract, including the `API_VERSION` rules, is in the docstrings of [packages/core/src/ludex/plugins.py](https://github.com/hikaps/ludex/blob/main/packages/core/src/ludex/plugins.py).
+A plugin is a `Provider` instance exported from a Python entry point in the group `ludex.providers`. It declares the capabilities it supports (owned games, launch, install, installed, search, metadata, achievements, acquire, commands, views, actions) and the core only calls what is declared. Plugins report whether an ownership result is complete; the core removes missing games only then. Install one with `ludex plugin add <package, URL or path>`; it runs with your permissions. The [Plugin SDK docs](https://hikaps.github.io/ludex/plugins/) have a quick start and a reference for every capability; the contract, including the `API_VERSION` rules, is in the docstrings of [packages/core/src/ludex/plugins.py](https://github.com/hikaps/ludex/blob/main/packages/core/src/ludex/plugins.py).
 
 ## Privacy and scope
 

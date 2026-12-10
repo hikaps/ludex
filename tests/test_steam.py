@@ -239,76 +239,67 @@ def _stats(entries, **extra):
     return {"playerstats": {"steamID": "1", "gameName": "G", "achievements": entries, "success": True, **extra}}
 
 
-def _tab(handler, config=CONFIG):
-    from ludex.sources.steam import achievements_tab
+def _ach(handler, config=CONFIG, store_id="220"):
+    from ludex.sources.steam import achievements
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    return achievements_tab(config, "220", client=client)
-
-
-def _page(tab, query="", offset=0, limit=50):
-    from ludex.plugins import TabRequest
-
-    return tab.fetch(TabRequest(query, offset, limit))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        return achievements(config, store_id, client=client)
 
 
-def test_only_steam_copies_of_an_account_with_a_key_get_an_achievements_tab():
-    from ludex.sources.steam import game_tabs
-
-    assert game_tabs("steam", "220", None, {"steam_id": "1"}) == []
-    assert game_tabs("heroic", "220", None, CONFIG) == []
-    assert game_tabs("steam", "abc", None, CONFIG) == []
-    [tab] = game_tabs("steam", "220", None, CONFIG)
-    assert (tab.id, tab.title, tab.searchable) == ("achievements", "Achievements", True)
-    assert "game_tabs" in PLUGIN.capabilities
+def test_steam_declares_the_achievements_capability_and_no_tabs():
+    assert "achievements" in PLUGIN.capabilities and "game_tabs" not in PLUGIN.capabilities
 
 
-def test_achievements_list_unlocked_newest_first_then_locked_with_a_summary():
+def test_achievements_use_apiname_ids_iso_times_and_keep_steams_order():
     requests = []
     entries = [
-        {"apiname": "A", "achieved": 0, "name": "Locked one", "description": "Not yet"},
+        {"apiname": "A", "achieved": 0, "name": "Locked one", "description": "Not yet", "unlocktime": 0},
         {"apiname": "B", "achieved": 1, "unlocktime": 1_700_000_000, "name": "Old", "description": ""},
-        {"apiname": "C", "achieved": 1, "unlocktime": 1_710_000_000, "name": "New", "description": "Newest"},
+        {"apiname": "C", "achieved": 1, "unlocktime": 0, "name": "", "description": "Unknown time"},
     ]
 
     def handler(request):
         requests.append(request)
         return httpx.Response(200, json=_stats(entries))
 
-    tab = _tab(handler)
-    page = _page(tab)
-    detail, table = page.blocks
-    assert detail.fields == (("Unlocked", "2 of 3"),)
-    assert [r.cells for r in table.rows] == [("New", "Newest", "2024-03-09"), ("Old", "-", "2023-11-14"), ("Locked one", "Not yet", "Locked")]
-    assert page.more is False and page.total == 3
-    request = requests[0]
+    found = _ach(handler)
+    assert [(a.id, a.name, a.description, a.unlocked_at) for a in found] == [
+        ("A", "Locked one", "Not yet", None),
+        ("B", "Old", "", "2023-11-14T22:13:20Z"),
+        ("C", "C", "Unknown time", ""),
+    ]
+    [request] = requests
     assert request.headers["x-webapi-key"] == KEY and KEY not in str(request.url)
     assert request.url.path.endswith("/ISteamUserStats/GetPlayerAchievements/v1/")
     assert request.url.params["appid"] == "220" and request.url.params["l"] == "english"
-    _page(tab, "new")
-    _page(tab, offset=1)
-    assert len(requests) == 1  # one call, then paged and searched locally
 
 
-def test_achievements_page_and_search_locally():
-    entries = [{"apiname": f"a{i}", "achieved": 1, "unlocktime": 1_700_000_000 + i, "name": f"Name {i}", "description": f"About {i}"} for i in range(120)]
-    tab = _tab(lambda request: httpx.Response(200, json=_stats(entries)))
-    first = _page(tab)
-    assert len(first.blocks[1].rows) == 50 and first.more and first.total == 120
-    last = _page(tab, offset=100)
-    assert len(last.blocks[1].rows) == 20 and not last.more
-    found = _page(tab, "ABOUT 11")
-    assert found.total == 11 and [r.cells[0] for r in found.blocks[1].rows][0] == "Name 119"
-
-
-def test_a_game_without_achievements_says_so():
+def test_a_game_without_achievements_is_an_empty_list():
     for status, payload in (
         (400, {"playerstats": {"error": "Requested app has no stats", "success": False}}),
         (200, {"playerstats": {"steamID": "1", "success": True}}),
         (200, _stats([])),
     ):
-        page = _page(_tab(respond(status, payload)))
-        assert page.blocks[0].fields == (("Achievements", "This game has no achievements."),) and page.total == 0
+        assert _ach(respond(status, payload)) == []
+
+
+def test_an_entry_without_an_apiname_rejects_the_whole_answer():
+    with pytest.raises(SourceError) as info:
+        _ach(respond(200, _stats([{"apiname": "A", "achieved": 1}, {"achieved": 0, "name": "No id"}])))
+    assert info.value.code == "steam_bad_response"
+
+
+@pytest.mark.parametrize(
+    "config, store_id, code",
+    [({"steam_id": "1"}, "220", "invalid_config"), ({"api_key": "short", "steam_id": "76561198000000000"}, "220", "invalid_config"), (CONFIG, "abc", "steam_bad_app")],
+)
+def test_achievements_refuse_a_bad_config_or_app_before_any_request(config, store_id, code):
+    def handler(request):
+        raise AssertionError("no request expected")
+
+    with pytest.raises(SourceError) as info:
+        _ach(handler, config, store_id)
+    assert info.value.code == code
 
 
 @pytest.mark.parametrize(
@@ -322,11 +313,15 @@ def test_a_game_without_achievements_says_so():
         (500, {}, "steam_unavailable"),
         (200, ["not", "a", "dict"], "steam_bad_response"),
         (200, {"playerstats": {"achievements": "nope"}}, "steam_bad_response"),
+        (200, {"playerstats": {}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [], "success": False}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [{"apiname": "A", "name": "No state"}], "success": True}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [{"apiname": "A", "achieved": 2}], "success": True}}, "steam_bad_response"),
     ],
 )
 def test_achievement_failures_are_stable_codes_that_never_leak_the_key(status, payload, code):
     with pytest.raises(SourceError) as info:
-        _page(_tab(respond(status, payload)))
+        _ach(respond(status, payload))
     assert info.value.code == code
     text = f"{info.value.code} {info.value.message}"
     assert KEY not in text and "api.steampowered.com" not in text
@@ -334,5 +329,5 @@ def test_achievement_failures_are_stable_codes_that_never_leak_the_key(status, p
 
 def test_an_oversize_achievement_body_is_refused():
     with pytest.raises(SourceError) as info:
-        _page(_tab(respond(content=b"x" * (MAX_BODY_BYTES + 1))))
+        _ach(respond(content=b"x" * (MAX_BODY_BYTES + 1)))
     assert info.value.code == "steam_bad_response"

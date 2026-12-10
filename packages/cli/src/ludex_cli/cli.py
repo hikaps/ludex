@@ -15,6 +15,7 @@ from typing import Any
 
 from ludex import __version__
 from ludex.account_setup import create_account, delete_account
+from ludex.achievements import DEFAULT_LIMIT, SORTS, game_achievements, library_achievements, sync_achievements
 from ludex.accounts import get_account, list_accounts, update_account
 from ludex.provider_settings import describe, field_for, set_value
 from ludex.errors import LudexError
@@ -132,6 +133,14 @@ def _parser() -> argparse.ArgumentParser:
     tab.add_argument("--store", help="store whose copy to use when the tab is offered for several")
     tab.add_argument("--query", default="", help="filter the rows (searchable tabs only)")
     tab.add_argument("--page", type=int, default=1, help=f"page number, {PAGE_LIMIT} rows each (default 1)")
+
+    ach = commands.add_parser("achievements", help="show achievement progress for the library or one game from the local cache, or update it with --sync")
+    ach.add_argument("game", nargs="?", help="game id or title (omit to list every game with achievements)")
+    ach.add_argument("--sync", action="store_true", help="ask the stores for the achievements that may have changed (a named game is always asked)")
+    ach.add_argument("--force", action="store_true", help="with --sync: ask for every game, not only those never asked or played since")
+    ach.add_argument("--limit", type=int, help=f"with --sync: ask for at most this many games (default {DEFAULT_LIMIT})")
+    ach.add_argument("--sort", choices=SORTS, default="completion", help="order of the list (default completion)")
+    ach.add_argument("--incomplete", action="store_true", help="list only games with achievements still locked")
 
     install = commands.add_parser("install", help="ask the owning store's client to install a game you own")
     install.add_argument("game", nargs="?", help="game id or title")
@@ -473,13 +482,17 @@ def _cmd_show(args: argparse.Namespace) -> tuple[object, str]:
     try:
         game = get_game(conn, resolve_game(conn, args.game))
         stats, problems = play_stats(paths, load_providers()[0], conn)
+        cached = game_achievements(conn, game["id"])
     finally:
         conn.close()
     for ref, reason in sorted(problems.items()):
         print(f"warning: {ref}: {reason}", file=sys.stderr)
     played = stats.get(game["id"])
     game["played_minutes"], game["last_played"] = (played.minutes, played.last_played) if played else (0, None)
+    game["achievements"] = cached.progress.as_dict() if cached and cached.progress.total else None
     lines = [f"{game['id']}  {game['title']}  (added {game['created_at']})", f"  played: {describe_played(played)}"]
+    if game["achievements"]:
+        lines.append(f"  achievements: {cached.progress.unlocked}/{cached.progress.total}")
     for o in game["ownership"]:
         state = "removed" if o["removed"] else "owned"
         lines.append(
@@ -983,6 +996,44 @@ def _cmd_tab(args: argparse.Namespace) -> tuple[object, str]:
     return data, "\n".join(lines) or "No results."
 
 
+def _cmd_achievements(args: argparse.Namespace) -> tuple[object, str]:
+    if (args.force or args.limit is not None) and not args.sync:
+        raise LudexError("invalid_arguments", "--force and --limit need --sync")
+    paths = state_paths()
+    conn = connect(paths.database)
+    try:
+        game_id = resolve_game(conn, args.game) if args.game is not None else None
+        if game_id is not None:
+            get_game(conn, game_id)  # a game that does not exist is an error, not an empty run
+        if args.sync:
+            result = sync_achievements(
+                paths, conn, load_providers()[0], games=None if game_id is None else [game_id], force=args.force or game_id is not None,
+                limit=DEFAULT_LIMIT if args.limit is None else args.limit,
+                report=lambda done, total: print(f"achievements: {done}/{total}", end="\r" if done < total else "\n", file=sys.stderr, flush=True),
+            )
+            for ref, reason in sorted(result.problems.items()):
+                print(f"warning: {ref}: {reason}", file=sys.stderr)
+            lines = [f"{result.synced} synced ({result.unchanged} unchanged), {result.failed} failed, {result.skipped} skipped"]
+            lines += [f"unlocked: {n.title}: {n.name}" for n in result.new]
+            return result.as_dict(), "\n".join(lines)
+        if game_id is None:
+            rows = library_achievements(conn, args.sort, args.incomplete)
+            lines = [f"{r.game_id}  {r.progress.unlocked}/{r.progress.total}  {r.progress.percent}%  {r.title}" for r in rows]
+            if not rows and args.incomplete and library_achievements(conn):
+                lines = ["every game with achievements is complete"]
+            return {"games": [r.as_dict() for r in rows]}, "\n".join(lines) or "no achievements cached; run: ludex achievements --sync"
+        found = game_achievements(conn, game_id)
+    finally:
+        conn.close()
+    if found is None:
+        return {"id": game_id, "achievements": None}, f"no achievements cached for this game; run: ludex achievements {game_id} --sync"
+    head = (f"{found.progress.unlocked}/{found.progress.total} ({found.progress.percent}%)" if found.items else "no achievements") + f"  synced {found.synced_at}" + (f"  last attempt failed: {found.error}" if found.error else "")
+    lines = [head] + [
+        f"  {'[x]' if i.unlocked else '[ ]'} {(i.unlocked_at or '')[:10]:10}  {i.name}" + (f": {i.description}" if i.description else "") for i in found.items
+    ]
+    return {"id": game_id, **found.as_dict()}, "\n".join(lines)
+
+
 def _cmd_gui(args: argparse.Namespace) -> tuple[object, str]:
     try:
         from ludex_gui.app import main as run_gui
@@ -1099,6 +1150,7 @@ _HANDLERS = {
     ("launch", None): _cmd_launch,
     ("action", None): _cmd_action,
     ("tab", None): _cmd_tab,
+    ("achievements", None): _cmd_achievements,
     ("gui", None): _cmd_gui,
 }
 
