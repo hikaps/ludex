@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .errors import LudexError
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_V1 = (
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -49,6 +49,13 @@ _SCHEMA_V5 = (
     "started_at TEXT NOT NULL, ended_at TEXT, exit_code INTEGER, "
     "state TEXT NOT NULL CHECK(state IN ('running','done','failed','stopped','lost')))",
 )
+_SCHEMA_V6 = (
+    "CREATE TABLE achievements (store TEXT NOT NULL, store_id TEXT NOT NULL, account TEXT NOT NULL, ach_id TEXT NOT NULL, "
+    "position INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, hidden INTEGER NOT NULL, "
+    "unlocked_at TEXT, PRIMARY KEY(store, store_id, account, ach_id))",
+    "CREATE TABLE achievement_sync (store TEXT NOT NULL, store_id TEXT NOT NULL, account TEXT NOT NULL, synced_at TEXT NOT NULL, "
+    "total INTEGER NOT NULL, unlocked INTEGER NOT NULL, error TEXT, PRIMARY KEY(store, store_id, account))",
+)
 
 
 def utc_now() -> str:
@@ -80,7 +87,7 @@ def _initialize(connection: sqlite3.Connection) -> None:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
         ).fetchone()
         if has_meta is None:
-            for statement in _SCHEMA_V1 + _SCHEMA_V2 + _SCHEMA_V3 + _SCHEMA_V4 + _SCHEMA_V5:
+            for statement in _SCHEMA_V1 + _SCHEMA_V2 + _SCHEMA_V3 + _SCHEMA_V4 + _SCHEMA_V5 + _SCHEMA_V6:
                 connection.execute(statement)
             connection.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -96,7 +103,7 @@ def _initialize(connection: sqlite3.Connection) -> None:
                     "schema_too_new",
                     f"database schema {stored} is newer than supported version {SCHEMA_VERSION}",
                 )
-            for version, statements in ((2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4), (5, _SCHEMA_V5)):
+            for version, statements in ((2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6)):
                 if stored < version:
                     for statement in statements:
                         connection.execute(statement)

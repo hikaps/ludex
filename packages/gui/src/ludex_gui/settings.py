@@ -21,6 +21,7 @@ from ludex.paths import StatePaths
 from ludex.plugin_manager import add_plugin, list_plugins, remove_plugin, set_plugin_enabled, update_plugins
 from ludex.plugins import ConfigField, Provider
 from ludex.provider_settings import get_values, set_value
+from ludex.achievements import get_achievement_sync, set_achievement_sync
 from ludex.refresh import get_auto_refresh, set_auto_refresh
 from ludex.storage import writer_lock
 from ludex.switches import get_switch, set_switch
@@ -179,6 +180,7 @@ class SettingsController(QObject):
         sections: list[dict[str, Any]] = [
             {"id": "library", "title": "Library", "hint": "", "instant": True, "fields": [
                 _field("auto_refresh", "Import every account when ludex starts (stores are asked; turn off when offline)", _flag(get_auto_refresh(conn))),
+                _field("achievement_sync", "Update achievements in the background: at start, and while a game runs (asks the store about that game every 5 minutes)", _flag(get_achievement_sync(conn))),
                 _field("auto_details", "Fetch details and cover art for games on screen (the store sees their ids)", _flag(get_auto_details(conn))),
                 _field("auto_match", "Match games no store describes by name (sends the folder name to the database plugin)", _flag(get_auto_match(conn))),
             ]},
@@ -222,7 +224,7 @@ class SettingsController(QObject):
         on = value == "yes"
         ok = True
         if section == "library":
-            setter = {"auto_refresh": set_auto_refresh, "auto_details": set_auto_details, "auto_match": set_auto_match}.get(name)
+            setter = {"auto_refresh": set_auto_refresh, "achievement_sync": set_achievement_sync, "auto_details": set_auto_details, "auto_match": set_auto_match}.get(name)
             ok = setter is not None and self._write(lambda: setter(self._conn, on))
         elif section == "sources" and name in SOURCE_LABELS:
             count: list[int] = []

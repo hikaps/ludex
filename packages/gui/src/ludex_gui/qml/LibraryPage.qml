@@ -8,15 +8,16 @@ Item {
     property bool active: false  // set by Main: the tab being shown
     property string store: ""
     property string genre: ""
+    property bool incomplete: false
     readonly property var genreNames: backend.genres.map(g => g.genre)
-    readonly property var sortKeys: ["title", "recent", "playtime", "installed"]
+    readonly property var sortKeys: ["title", "recent", "playtime", "installed", "achievements"]
 
     ReviewDialog { id: reviewer }
 
     // Only the tab on screen sets the filter; the other keeps its settings until it is shown again.
     function apply() {
         if (!active) return
-        backend.setFilter(search.text, page.store, page.installedOnly, sortKeys[sortBox.currentIndex], page.genre)
+        backend.setFilter(search.text, page.store, page.installedOnly, sortKeys[sortBox.currentIndex], page.genre, page.incomplete)
     }
     function playCurrent() {
         var card = grid.currentItem
@@ -33,6 +34,7 @@ Item {
     onInstalledOnlyChanged: apply()
     onStoreChanged: apply()
     onGenreChanged: apply()
+    onIncompleteChanged: apply()
     onActiveChanged: if (active) {
         apply()
         grid.forceActiveFocus()
@@ -86,7 +88,7 @@ Item {
                 objectName: "sortBox"
                 Layout.preferredWidth: 170
                 Layout.minimumWidth: 120
-                model: ["Title", "Recently played", "Play time", "Installed first"]
+                model: ["Title", "Recently played", "Play time", "Installed first", "Achievements"]
                 onActivated: page.apply()
             }
             Btn {
@@ -100,7 +102,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: backend.stores.length > 1 || backend.genres.length > 0 || backend.missingDetails > 0 || backend.review.length > 0
+            visible: backend.stores.length > 1 || backend.genres.length > 0 || backend.missingDetails > 0 || backend.review.length > 0 || backend.achievementGames > 0 || page.incomplete
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
@@ -120,6 +122,13 @@ Item {
                 model: ["All genres"].concat(backend.genres.map(g => g.genre + " (" + g.games + ")"))
                 currentIndex: page.genreNames.indexOf(page.genre) + 1
                 onActivated: page.genre = currentIndex > 0 ? page.genreNames[currentIndex - 1] : ""
+            }
+            Chip {
+                objectName: "incompleteChip"
+                visible: backend.achievementGames > 0 || page.incomplete
+                text: "Incomplete achievements"
+                checked: page.incomplete
+                onClicked: page.incomplete = !page.incomplete
             }
             Btn {
                 objectName: "reviewButton"

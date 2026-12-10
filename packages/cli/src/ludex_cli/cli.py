@@ -15,6 +15,7 @@ from typing import Any
 
 from ludex import __version__
 from ludex.account_setup import create_account, delete_account
+from ludex.achievements import DEFAULT_LIMIT, SORTS, game_achievements, get_achievement_sync, library_achievements, set_achievement_sync, sync_achievements
 from ludex.accounts import get_account, list_accounts, update_account
 from ludex.provider_settings import describe, field_for, set_value
 from ludex.errors import LudexError
@@ -26,6 +27,7 @@ from ludex.installed import installed_keys
 from ludex.executables import find_executables
 from ludex.acquire import acquire_game, download_game, format_acquired, job_reporter
 from ludex.jobs import Job, eta_seconds, list_jobs, progress, progress_line, stop_job
+from ludex.running import stop_running_game
 from ludex.playtime import Played, describe_played, epoch, play_stats
 from ludex.actions import list_actions, run_action
 from ludex.game_tabs import PAGE_LIMIT, fetch_game_tab, get_game_tab, list_game_tabs, page_data
@@ -117,7 +119,7 @@ def _parser() -> argparse.ArgumentParser:
     launch.add_argument("--store", help="store to launch from when several can")
     launch.add_argument("--dry-run", action="store_true", help="show how the game would be started and do not start it")
     launch.add_argument("--status", action="store_true", help="list the games ludex started itself (of the game, when one is named) and whether they still run")
-    launch.add_argument("--stop", action="store_true", help="stop the game ludex started")
+    launch.add_argument("--stop", action="store_true", help="stop the game ludex started, or one its store client runs")
 
     action = commands.add_parser("action", help="list or run the extra actions plugins offer for a game")
     action.add_argument("game", help="game id or title")
@@ -131,6 +133,14 @@ def _parser() -> argparse.ArgumentParser:
     tab.add_argument("--store", help="store whose copy to use when the tab is offered for several")
     tab.add_argument("--query", default="", help="filter the rows (searchable tabs only)")
     tab.add_argument("--page", type=int, default=1, help=f"page number, {PAGE_LIMIT} rows each (default 1)")
+
+    ach = commands.add_parser("achievements", help="show achievement progress for the library or one game from the local cache, or update it with --sync")
+    ach.add_argument("game", nargs="?", help="game id or title (omit to list every game with achievements)")
+    ach.add_argument("--sync", action="store_true", help="ask the stores for the achievements that may have changed (a named game is always asked)")
+    ach.add_argument("--force", action="store_true", help="with --sync: ask for every game, not only those never asked or played since")
+    ach.add_argument("--limit", type=int, help=f"with --sync: ask for at most this many games (default {DEFAULT_LIMIT})")
+    ach.add_argument("--sort", choices=SORTS, default="completion", help="order of the list (default completion)")
+    ach.add_argument("--incomplete", action="store_true", help="list only games with achievements still locked")
 
     install = commands.add_parser("install", help="ask the owning store's client to install a game you own")
     install.add_argument("game", nargs="?", help="game id or title")
@@ -472,13 +482,17 @@ def _cmd_show(args: argparse.Namespace) -> tuple[object, str]:
     try:
         game = get_game(conn, resolve_game(conn, args.game))
         stats, problems = play_stats(paths, load_providers()[0], conn)
+        cached = game_achievements(conn, game["id"])
     finally:
         conn.close()
     for ref, reason in sorted(problems.items()):
         print(f"warning: {ref}: {reason}", file=sys.stderr)
     played = stats.get(game["id"])
     game["played_minutes"], game["last_played"] = (played.minutes, played.last_played) if played else (0, None)
+    game["achievements"] = cached.progress.as_dict() if cached and cached.progress.total else None
     lines = [f"{game['id']}  {game['title']}  (added {game['created_at']})", f"  played: {describe_played(played)}"]
+    if game["achievements"]:
+        lines.append(f"  achievements: {cached.progress.unlocked}/{cached.progress.total}")
     for o in game["ownership"]:
         state = "removed" if o["removed"] else "owned"
         lines.append(
@@ -766,7 +780,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
     default_downloads = default_download_dir()
     sources, _ = load_providers()
     key = args.key
-    core = {"prefix_dir", "download_dir", "auto_details", "auto_match", "auto_refresh", *SWITCHES}
+    core = {"prefix_dir", "download_dir", "auto_details", "auto_match", "auto_refresh", "achievement_sync", *SWITCHES}
     changing = bool(args.value or args.reset or args.secret)
     if changing and not key:
         raise LudexError("invalid_setting", "name the setting to change")
@@ -787,7 +801,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
             raise LudexError("invalid_setting", f"{key} is not a secret setting")
         if args.reset and key in SWITCHES:
             raise LudexError("invalid_setting", f"{key} has no default to reset to; set yes or no")
-        if args.value and (key in SWITCHES or key in {"auto_details", "auto_match", "auto_refresh"}) and args.value.lower() not in _YES_NO:
+        if args.value and (key in SWITCHES or key in {"auto_details", "auto_match", "auto_refresh", "achievement_sync"}) and args.value.lower() not in _YES_NO:
             raise LudexError("invalid_setting", f"{key} takes yes or no")
     with writer_lock(paths.import_lock):
         conn = connect(paths.database)
@@ -798,6 +812,8 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
                 set_download_dir(conn, None if args.reset else args.value)
             elif changing and key == "auto_refresh":
                 set_auto_refresh(conn, None if args.reset else _YES_NO[args.value.lower()])
+            elif changing and key == "achievement_sync":
+                set_achievement_sync(conn, None if args.reset else _YES_NO[args.value.lower()])
             elif changing and key == "auto_details":
                 set_auto_details(conn, None if args.reset else _YES_NO[args.value.lower()])
             elif changing and key == "auto_match":
@@ -809,6 +825,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
             auto = get_auto_details(conn)
             refresh = get_auto_refresh(conn)
             match = get_auto_match(conn)
+            achievement_sync = get_achievement_sync(conn)
         finally:
             conn.close()
     plugin_values = {name: describe(paths, plugin) for name, plugin in sorted(sources.items()) if plugin.settings}
@@ -818,6 +835,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
         "auto_details": auto,
         "auto_refresh": refresh,
         "auto_match": match,
+        "achievement_sync": achievement_sync,
         **{k: get_switch(paths, k) for k in sorted(SWITCHES)},
         "plugins": plugin_values,
     }
@@ -825,7 +843,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
         "prefix_dir": f"prefix_dir: {folder}" + (" (default)" if folder == default else ""),
         "download_dir": f"download_dir: {downloads}" + (" (default)" if downloads == default_downloads else ""),
     }
-    shown.update({k: f"{k}: {'yes' if data[k] else 'no'}" for k in ("auto_details", "auto_match", "auto_refresh", *sorted(SWITCHES))})
+    shown.update({k: f"{k}: {'yes' if data[k] else 'no'}" for k in ("auto_details", "auto_match", "auto_refresh", "achievement_sync", *sorted(SWITCHES))})
     for name, values in plugin_values.items():
         shown.update({f"{name}.{k}": f"{name}.{k}: {v if v is not None else '(not set)'}" for k, v in values.items()})
     return data, "\n".join(shown.values() if key is None else [shown[key]])
@@ -907,7 +925,13 @@ def _cmd_launch(args: argparse.Namespace) -> tuple[object, str]:
             raise LudexError("missing_game", "name the game to launch (or use --status)")
         game_id = resolve_game(conn, args.game)
         if args.stop:
-            return _job_stop(conn, "play", game_id)
+            try:
+                return _job_stop(conn, "play", game_id)
+            except LudexError as error:
+                if error.code != "job_not_running":
+                    raise
+            stopped = stop_running_game(paths, sources, conn, game_id)  # a game its store's client runs
+            return {"id": game_id, "stopped": stopped}, f"stopped the game ({len(stopped)} processes)"
         if args.dry_run:
             plan = prepare_launch(conn, sources, game_id, args.store, config_for, get_prefix_root(conn, paths.root / "prefixes"))
             data = {
@@ -974,6 +998,44 @@ def _cmd_tab(args: argparse.Namespace) -> tuple[object, str]:
     if page.more:
         lines.append(f"more: --page {args.page + 1}")
     return data, "\n".join(lines) or "No results."
+
+
+def _cmd_achievements(args: argparse.Namespace) -> tuple[object, str]:
+    if (args.force or args.limit is not None) and not args.sync:
+        raise LudexError("invalid_arguments", "--force and --limit need --sync")
+    paths = state_paths()
+    conn = connect(paths.database)
+    try:
+        game_id = resolve_game(conn, args.game) if args.game is not None else None
+        if game_id is not None:
+            get_game(conn, game_id)  # a game that does not exist is an error, not an empty run
+        if args.sync:
+            result = sync_achievements(
+                paths, conn, load_providers()[0], games=None if game_id is None else [game_id], force=args.force or game_id is not None,
+                limit=DEFAULT_LIMIT if args.limit is None else args.limit,
+                report=lambda done, total: print(f"achievements: {done}/{total}", end="\r" if done < total else "\n", file=sys.stderr, flush=True),
+            )
+            for ref, reason in sorted(result.problems.items()):
+                print(f"warning: {ref}: {reason}", file=sys.stderr)
+            lines = [f"{result.synced} synced ({result.unchanged} unchanged), {result.failed} failed, {result.skipped} skipped"]
+            lines += [f"unlocked: {n.title}: {n.name}" for n in result.new]
+            return result.as_dict(), "\n".join(lines)
+        if game_id is None:
+            rows = library_achievements(conn, args.sort, args.incomplete)
+            lines = [f"{r.game_id}  {r.progress.unlocked}/{r.progress.total}  {r.progress.percent}%  {r.title}" for r in rows]
+            if not rows and args.incomplete and library_achievements(conn):
+                lines = ["every game with achievements is complete"]
+            return {"games": [r.as_dict() for r in rows]}, "\n".join(lines) or "no achievements cached; run: ludex achievements --sync"
+        found = game_achievements(conn, game_id)
+    finally:
+        conn.close()
+    if found is None:
+        return {"id": game_id, "achievements": None}, f"no achievements cached for this game; run: ludex achievements {game_id} --sync"
+    head = (f"{found.progress.unlocked}/{found.progress.total} ({found.progress.percent}%)" if found.items else "no achievements") + f"  synced {found.synced_at}" + (f"  last attempt failed: {found.error}" if found.error else "")
+    lines = [head] + [
+        f"  {'[x]' if i.unlocked else '[ ]'} {(i.unlocked_at or '')[:10]:10}  {i.name}" + (f": {i.description}" if i.description else "") for i in found.items
+    ]
+    return {"id": game_id, **found.as_dict()}, "\n".join(lines)
 
 
 def _cmd_gui(args: argparse.Namespace) -> tuple[object, str]:
@@ -1092,6 +1154,7 @@ _HANDLERS = {
     ("launch", None): _cmd_launch,
     ("action", None): _cmd_action,
     ("tab", None): _cmd_tab,
+    ("achievements", None): _cmd_achievements,
     ("gui", None): _cmd_gui,
 }
 

@@ -10,11 +10,16 @@ Item {
     readonly property bool running: (game.running || "") !== ""
     readonly property var tabs: backend.gameTabs
     property int openTab: -1   // -1 is the game itself, n is the nth plugin tab
-    readonly property bool tabOpen: openTab >= 0 && openTab < tabs.length
+    property bool achievementsOpen: false   // the core's own page, apart from the plugins' tabs
+    readonly property bool tabOpen: (openTab >= 0 && openTab < tabs.length) || achievementsOpen
+    readonly property int gameId: game.gameId === undefined ? -1 : game.gameId
+    onGameIdChanged: achievementsOpen = false
     onTabsChanged: openTab = -1
     onOpenTabChanged: if (openTab >= 0) Qt.callLater(() => backButton.forceActiveFocus(Qt.TabFocusReason))
+    onAchievementsOpenChanged: if (achievementsOpen) Qt.callLater(() => backButton.forceActiveFocus(Qt.TabFocusReason))
     function closeTab() {
         openTab = -1
+        achievementsOpen = false
         Qt.callLater(focusDefault)
     }
     signal back()
@@ -187,7 +192,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 8
                     spacing: 8
-                    visible: page.tabs.length > 0
+                    visible: page.tabs.length > 0 || backend.achievements.available
                     Repeater {
                         model: page.tabs
                         delegate: Btn {
@@ -197,6 +202,12 @@ Item {
                             text: modelData.title
                             onClicked: page.openTab = index
                         }
+                    }
+                    Btn {
+                        objectName: "achievementsButton"
+                        visible: backend.achievements.available
+                        text: backend.achievements.progress !== "" ? "Achievements  " + backend.achievements.progress : "Achievements"
+                        onClicked: page.achievementsOpen = true
                     }
                 }
                 Txt {
@@ -260,7 +271,7 @@ Item {
             id: tabHeader
             x: 32
             width: parent.width - 64
-            text: page.tabOpen ? (game.title || "") + "  \u00b7  " + page.tabs[page.openTab].title : ""
+            text: page.tabOpen ? (game.title || "") + "  \u00b7  " + (page.achievementsOpen ? "Achievements" : page.tabs[page.openTab].title) : ""
             font.pixelSize: Theme.title
             font.bold: true
             elide: Text.ElideRight
@@ -286,6 +297,11 @@ Item {
                         width: tabBody.width
                         visible: page.openTab === index
                     }
+                }
+                AchievementsView {
+                    objectName: "achievementsView"
+                    width: tabBody.width
+                    visible: page.achievementsOpen
                 }
             }
         }

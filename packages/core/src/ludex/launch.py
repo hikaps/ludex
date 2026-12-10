@@ -86,6 +86,29 @@ def _executable(folder: Path, settings, runner_set: bool) -> Path | None:
     return None
 
 
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+MAX_PLUGIN_ENV = 32
+MAX_ENV_VALUE = 4096
+
+
+def _plugin_env(provider: Provider, config: Mapping[str, str], store_id: str) -> dict[str, str]:
+    """The provider's ``launch_env``, or nothing when it is absent, raises or returns something unusable."""
+    if provider.launch_env is None:
+        return {}
+    try:
+        found = provider.launch_env(config, store_id)
+        if not isinstance(found, Mapping) or len(found) > MAX_PLUGIN_ENV:
+            return {}
+        env = dict(found)
+        for key, value in env.items():
+            if not (isinstance(key, str) and _ENV_NAME.match(key) and isinstance(value, str) and len(value) <= MAX_ENV_VALUE and "\0" not in value):
+                return {}
+            os.fsencode(value)  # a value the process cannot encode would make the spawn fail
+    except Exception:
+        return {}
+    return env
+
+
 def prepare_launch(
     conn,
     sources: Mapping[str, Provider],
@@ -116,7 +139,7 @@ def prepare_launch(
     if not argv or not Path(argv[0]).is_absolute():
         raise LudexError("launch_failed", f"provider {record['store']} returned an invalid launch command")
     cwd = Path(argv[0]).parent
-    env = dict(settings.env)
+    env = {**_plugin_env(provider, config, record["store_id"]), **settings.env}
     if settings.runner:
         umu = shutil.which("umu-run")
         if umu is None:

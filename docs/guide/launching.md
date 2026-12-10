@@ -10,7 +10,7 @@ ludex launch --status                  # games ludex started itself
 ludex launch --stop "Some Game"
 ```
 
-A store with its own client (Steam, Heroic) is started through that client, which then owns the game: ludex does not track it as a job, but the launcher still shows it as Running. A game ludex starts itself (a local folder) is a background `play` job with its output in a log.
+A store with its own client (Steam, Heroic) is started through that client, which then owns the game: ludex does not track it as a job, but the launcher still shows it as Running. `ludex launch --stop` (and the launcher's Stop) also ends such a game when the store's plugin can name its processes (Steam and Heroic do); the client itself keeps running. A game ludex starts itself (a local folder) is a background `play` job with its output in a log.
 
 ## Per-game settings
 
@@ -54,8 +54,8 @@ Plugins can offer extra actions for a game, for example a split-screen launcher.
 ludex action "Some Game"                          # list them
 ludex action "Some Game" couch:split --dry-run    # show the command
 ludex action "Some Game" couch:split              # run it as a background job
-ludex tab "Some Game"                             # list a game's plugin tabs (Steam: achievements)
-ludex tab "Some Game" steam:achievements --page 2
+ludex tab "Some Game"                             # list a game's plugin tabs
+ludex tab "Some Game" PLUGIN:ID --page 2
 ```
 
 The GUI lists them under **More** next to Play.

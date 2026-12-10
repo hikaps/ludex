@@ -699,6 +699,27 @@ def test_launch_starts_a_command_game_as_a_job_that_status_and_stop_report(world
     assert "stopped" in run(capsys, "launch", "--status")[1]
 
 
+def test_launch_stop_ends_a_game_its_store_client_runs(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+
+    game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        store = Provider(
+            "club", "Club", (), lambda config: FetchResult([OwnedGame("club", "g", "Gem")], False, "club"),
+            launch_url=lambda store_id: "club://run", running=lambda config: ["g"], running_pids=lambda config: {"g": [game.pid]},
+        )
+        monkeypatch.setattr("ludex_cli.cli.load_providers", lambda: ({"club": store}, {}))
+        assert run(capsys, "account", "add", "club", "main")[0] == 0
+        assert run(capsys, "import", "--all")[0] == 0
+        code, out, err = run(capsys, "--json", "launch", "Gem", "--stop")
+        assert code == 0 and json.loads(out)["data"]["stopped"] == [game.pid], err
+        assert game.wait(timeout=15) == -15
+    finally:
+        game.kill()
+        game.wait()
+
+
 def test_show_and_ls_sort_report_play_time_from_the_store_record(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     from ludex.plugins import PlayRecord
 
@@ -878,3 +899,43 @@ def test_tab_lists_then_pages_what_a_plugin_offers_for_a_game(world: World, caps
     assert code != 0 and json.loads(err)["error"]["code"] == "invalid_page"
     code, _, err = run(capsys, "--json", "tab", "Portal", "couch:nope")
     assert code != 0 and json.loads(err)["error"]["code"] == "unknown_tab"
+
+
+def test_achievements_sync_then_list_show_and_config(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from ludex.plugins import Achievement
+
+    world.catalogs["alice"] = [("1", "Portal"), ("2", "Doom")]
+    add(capsys, monkeypatch, "main", "alice")
+    assert run(capsys, "import", "main")[0] == 0
+    answers = {"1": [Achievement("a", "First", "Do it", "2026-02-03T04:05:06Z"), Achievement("b", "Second")], "2": []}
+    fake = Provider("fake", "Fake store", (), fetch=lambda config: FetchResult([], True, "fake"), achievements=lambda config, store_id: answers[store_id])
+    monkeypatch.setattr("ludex_cli.cli.load_providers", lambda: ({"fake": fake}, {}))
+
+    code, out, _ = run(capsys, "achievements")
+    assert code == 0 and out.strip() == "no achievements cached; run: ludex achievements --sync"
+    code, out, err = run(capsys, "--json", "achievements", "--sync")
+    data = json.loads(out)["data"]
+    assert code == 0 and (data["synced"], data["failed"], data["new"]) == (2, 0, []) and "achievements: 2/2" in err
+    code, out, _ = run(capsys, "--json", "achievements")
+    assert json.loads(out)["data"]["games"] == [{"id": 1, "title": "Portal", "unlocked": 1, "total": 2, "percent": 50}]
+    assert run(capsys, "achievements", "--incomplete")[1].strip() == "1  1/2  50%  Portal"
+    code, out, _ = run(capsys, "achievements", "Portal")
+    assert code == 0 and out.splitlines()[1:] == ["  [x] 2026-02-03  First: Do it", "  [ ]             Second"]
+    code, out, _ = run(capsys, "--json", "achievements", "Portal")
+    assert json.loads(out)["data"]["achievements"][0] == {"id": "a", "name": "First", "description": "Do it", "unlocked": True, "unlocked_at": "2026-02-03T04:05:06Z", "hidden": False}
+    assert "achievements: 1/2" in run(capsys, "show", "Portal")[1]
+    assert json.loads(run(capsys, "--json", "show", "Doom")[1])["data"]["achievements"] is None
+
+    answers["1"] = [Achievement("a", "First", "Do it", "2026-02-03T04:05:06Z"), Achievement("b", "Second", "", "2026-03-04T00:00:00Z")]
+    code, out, _ = run(capsys, "achievements", "Portal", "--sync")
+    assert code == 0 and out.splitlines()[-1] == "unlocked: Portal: Second"
+    assert run(capsys, "achievements", "--incomplete")[1].strip() == "every game with achievements is complete"
+    code, _, err = run(capsys, "--json", "achievements", "--sync", "99")
+    assert code != 0 and json.loads(err)["error"]["code"] == "game_not_found"
+    assert run(capsys, "achievements", "Doom")[1].startswith("no achievements  synced ")
+    assert "achievement_sync: yes" in run(capsys, "config")[1]
+    assert run(capsys, "config", "achievement_sync", "no")[0] == 0
+    assert json.loads(run(capsys, "--json", "config")[1])["data"]["achievement_sync"] is False
+    assert run(capsys, "config", "achievement_sync", "--reset")[0] == 0
+    code, _, err = run(capsys, "--json", "achievements", "--force")
+    assert code != 0 and json.loads(err)["error"]["code"] == "invalid_arguments"

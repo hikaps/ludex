@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -75,11 +76,11 @@ def test_library_filters_sorts_and_launches_an_installed_game(qapp, tmp_path, mo
     launcher = _launcher(paths, {"steam": steam.PLUGIN}, {("steam", "2")})
     backend = launcher.backend
     assert backend.count == 2
-    backend.setFilter("", "", True, "title", "")
+    backend.setFilter("", "", True, "title", "", False)
     assert backend.count == 1
-    backend.setFilter("had", "", False, "title", "")
+    backend.setFilter("had", "", False, "title", "", False)
     assert backend.count == 1
-    backend.setFilter("", "", True, "title", "")
+    backend.setFilter("", "", True, "title", "", False)
     row = backend.gameModel.index(0, 0)
     ident = next(k for k, v in backend.gameModel.roleNames().items() if v == b"gameId")
     backend.openGame(backend.gameModel.data(row, ident))
@@ -415,9 +416,9 @@ def test_genres_filter_the_grid_and_details_are_fetched_for_every_game_on_reques
     assert backend.fetchingDetails != ""
     _until(qapp, lambda: backend.fetchingDetails == "")
     assert backend.missingDetails == 0 and [(g["genre"], g["games"]) for g in backend.genres] == [("Action", 1), ("Puzzle", 1)]
-    backend.setFilter("", "", False, "title", "puzzle")
+    backend.setFilter("", "", False, "title", "puzzle", False)
     assert backend.count == 1 and backend.gameModel.row(0)["title"] == "Portal"
-    backend.setFilter("", "", False, "title", "")
+    backend.setFilter("", "", False, "title", "", False)
     assert backend.count == 2
     backend.closeDown()
 
@@ -550,6 +551,30 @@ def test_the_pad_does_nothing_while_the_window_is_not_focused(qapp, tmp_path, mo
 def test_without_the_gamepad_extra_there_is_no_source(monkeypatch):
     monkeypatch.setitem(sys.modules, "sdl2", None)
     assert gamepad_mod.open_sdl_source() is None
+
+
+def test_opening_the_sdl_source_leaves_sigterm_to_the_process(monkeypatch):
+    calls: list[tuple[str, bytes | None]] = []
+
+    class _Sdl:
+        SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS = "background"
+        SDL_HINT_NO_SIGNAL_HANDLERS = "no-signals"
+        SDL_INIT_GAMECONTROLLER = 1
+
+        def SDL_SetHint(self, name, value):
+            calls.append((name, value))
+
+        def SDL_Init(self, flags):
+            calls.append(("init", None))
+            return 0
+
+        def SDL_Event(self):
+            return object()
+
+    monkeypatch.setitem(sys.modules, "sdl2", _Sdl())
+    assert gamepad_mod.open_sdl_source() is not None
+    assert ("no-signals", b"1") in calls
+    assert calls.index(("no-signals", b"1")) < calls.index(("init", None))
 
 
 def test_return_opens_a_combo_and_the_list_stays_open_after_the_key_is_released(qapp, tmp_path, monkeypatch):
@@ -1419,7 +1444,7 @@ def _tab_world(tmp_path, rows: int = 120):
 
 def test_the_game_page_has_no_tab_bar_unless_a_plugin_adds_tabs(qapp, tmp_path):
     paths, calls, couch = _tab_world(tmp_path)
-    launcher = _launcher(paths, {"steam": steam.PLUGIN, "couch": couch})
+    launcher = _launcher(paths, {"steam": dataclasses.replace(steam.PLUGIN, achievements=None), "couch": couch})
     window = launcher.window
     window.show()
     launcher.backend.openGame(2)
@@ -1517,4 +1542,316 @@ def test_a_tab_answer_that_arrives_after_the_page_moved_on_is_dropped(qapp, tmp_
         qapp.processEvents()
         time.sleep(0.01)
     assert backend.gameTabs == []
+    backend.closeDown()
+
+
+def _running_world(qapp, tmp_path, monkeypatch, console=True, focused=True):
+    """A console launcher whose store client "runs" Doom as a real child process."""
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("shop", "7", "Doom")], store="shop")
+    conn.close()
+    add_account(paths, "main", "shop", {})
+    game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    alive = {"7": [game.pid]}
+    shop = Provider("shop", "s", (), launch_url=lambda i: f"shop://{i}", running=lambda c: list(alive), running_pids=lambda c: dict(alive))
+    launcher = _launcher(paths, {"shop": shop}, frozenset(), console)
+    window = launcher.window
+    monkeypatch.setattr(gamepad_mod.QGuiApplication, "focusWindow", staticmethod(lambda: window if focused else None))
+    return launcher, window, game, alive
+
+
+def test_the_launcher_knows_which_game_runs_and_forgets_it_when_it_quits(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch)
+    try:
+        backend = launcher.backend
+        assert backend.nowPlaying == {}
+        backend.pollJobs()
+        assert (backend.nowPlaying["gameId"], backend.nowPlaying["title"]) == (1, "Doom") and backend.nowPlaying["since"] > 0
+        alive.clear()
+        backend.pollJobs()
+        assert backend.nowPlaying == {}
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_console_mode_shows_the_running_game_screen_and_stop_game_confirms_then_ends_it(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch)
+    try:
+        page = window.findChild(QObject, "runningPage")
+        assert not page.isVisible()
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: page.isVisible())
+        assert _find_item(page, "runningTitle").property("text") == "Doom" and _find_item(page, "runningElapsed").property("text") == "0:00"
+        _click(window, "stopGame")
+        confirm = window.findChild(QObject, "stopConfirm")
+        _until(qapp, lambda: confirm.property("opened"))
+        assert game.poll() is None  # asking is not stopping
+        QMetaObject.invokeMethod(confirm, "accept", Qt.ConnectionType.DirectConnection)
+        assert game.wait(timeout=20) == -15
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_back_to_game_leaves_the_screen_and_a_held_start_select_brings_it_back_even_without_focus(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    monkeypatch.setattr(gamepad_mod, "COMBO_HOLD_MS", 50)
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, focused=False)  # the game has the focus
+    try:
+        pad = gamepad_mod.Gamepad(window, _FakeSource())
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: window.property("runningScreen"))
+        asked: list[set[int]] = []
+        monkeypatch.setattr(backend_mod, "activate_windows", lambda pids: asked.append(set(pids)) or True)
+        QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
+        assert not window.property("runningScreen")
+        _until(qapp, lambda: asked)
+        qapp.processEvents()
+        assert asked == [{game.pid}] and window.visibility() != QWindow.Visibility.Minimized  # the game's window was raised, the launcher stayed
+        pad.press("start")
+        pad.release("start")  # Start alone is not the combo
+        pad.press("back")
+        pad.release("back")
+        QThread.msleep(120)
+        qapp.processEvents()
+        assert not window.property("runningScreen")
+        pad.press("start")
+        pad.press("back")
+        _until(qapp, lambda: window.property("runningScreen"))
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_desktop_mode_has_no_running_game_screen(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, console=False)
+    try:
+        launcher.backend.pollJobs()
+        qapp.processEvents()
+        assert launcher.backend.nowPlaying["title"] == "Doom" and not window.property("runningScreen")
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_back_to_game_gets_out_of_the_way_when_no_window_of_the_game_can_be_raised(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, focused=False)
+    try:
+        monkeypatch.setattr(backend_mod, "activate_windows", lambda pids: False)
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: window.property("runningScreen"))
+        QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
+        _until(qapp, lambda: window.visibility() == QWindow.Visibility.Minimized)
+        assert not window.property("runningScreen")
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+# --- achievements ---------------------------------------------------------------------------------------
+
+
+def _achievement_world(tmp_path):
+    from ludex.plugins import Achievement
+
+    paths = _paths(tmp_path)
+    add_account(paths, "m", "shop", {})
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("shop", "1", "Alpha"), OwnedGame("shop", "2", "Beta"), OwnedGame("shop", "3", "Gamma")], store="shop")
+    conn.close()
+    calls: list[str] = []
+    answers = {
+        "1": [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", None)],
+        "2": [Achievement("a", "Only", "", "2026-01-02T03:04:05Z")],
+        "3": [],
+    }
+
+    def ask(config, store_id):
+        calls.append(store_id)
+        return answers[store_id]
+
+    return paths, calls, Provider("shop", "s", (), achievements=ask)
+
+
+def _rows(backend):
+    model = backend.gameModel
+    return [(model.row(i)["title"], model.row(i)["achievements"]) for i in range(model.rowCount())]
+
+
+def test_the_startup_update_fills_badges_and_sorts_and_filters_by_completion(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend.autoRefresh()  # auto refresh is on; the update follows it
+    _until(qapp, lambda: sorted(calls) == ["1", "2", "3"] and not backend._syncing)
+    backend.setFilter("", "", False, "achievements", "", False)
+    assert _rows(backend) == [("Beta", "1/1"), ("Alpha", "1/2"), ("Gamma", "")]
+    backend.setFilter("", "", False, "title", "", True)
+    assert _rows(backend) == [("Alpha", "1/2")]
+    assert backend.achievementGames == 2
+    backend.closeDown()
+
+
+def test_the_startup_update_is_skipped_when_the_setting_is_off(qapp, tmp_path):
+    from ludex.achievements import set_achievement_sync
+    from ludex.refresh import set_auto_refresh
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    conn = connect(paths.database)
+    set_achievement_sync(conn, False)
+    set_auto_refresh(conn, False)
+    conn.close()
+    launcher = _launcher(paths, {"shop": shop})
+    launcher.backend.autoRefresh()
+    qapp.processEvents()
+    assert calls == [] and launcher.backend._syncing is False
+    launcher.backend.closeDown()
+
+
+def test_the_achievements_tab_reads_the_cache_and_refresh_asks_the_store(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    tab = backend.achievements
+    backend.openGame(1, quiet=True)  # no details fetch: it would hold the import lock the refresh needs
+    assert tab.available is True and tab.progress == "" and calls == []  # offering the tab asks nothing
+    tab.refresh()
+    _until(qapp, lambda: tab.progress == "1/2" and not tab.busy)
+    assert [i["name"] for i in tab.items] == ["First", "Second"] and [i["unlocked"] for i in tab.items] == [True, False]
+    assert tab.items[0]["when"] == "2026-01-02" and tab.items[1]["when"] == "Locked"
+    assert _rows(backend)[0] == ("Alpha", "1/2")  # the badge follows
+    backend.closeDown()
+
+
+def test_the_settings_page_offers_the_startup_update_switch(qapp, tmp_path):
+    from ludex.achievements import get_achievement_sync
+
+    paths, _, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    launcher.backend.settings.setInstant("library", "achievement_sync", "no")
+    conn = connect(paths.database)
+    assert get_achievement_sync(conn) is False
+    conn.close()
+    launcher.backend.closeDown()
+
+
+def test_now_playing_progress_follows_the_cache_and_a_running_update_blocks_refresh(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend._playing = {"gameId": 1, "title": "Alpha", "since": 0}
+    assert backend.nowPlayingAchievements == ""
+    backend.autoRefresh()
+    _until(qapp, lambda: not backend._syncing and len(calls) == 3)
+    assert backend.nowPlayingAchievements == "1/2"  # a game already running when the update finished
+    backend.openGame(1, quiet=True)
+    backend._ach.set_background(True)
+    backend.achievements.refresh()
+    assert backend.achievements.busy is True and calls == ["1", "2", "3"]  # no second ask while the update runs
+    backend.closeDown()
+
+
+def _play(backend, game_id: int, on: bool) -> None:
+    backend._by_client = {game_id} if on else set()
+    backend._show_activity()
+
+
+def test_a_running_game_is_asked_about_now_and_then_and_once_after_it_quits(qapp, tmp_path, monkeypatch):
+    from ludex.plugins import Achievement
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend.autoRefresh()
+    _until(qapp, lambda: not backend._syncing and len(calls) == 3)  # the baseline
+    calls.clear()
+    backend._poll.stop()  # the test drives the running state itself
+    heard: list[str] = []
+    backend.achievementsUnlocked.connect(heard.append)
+    monkeypatch.setattr(backend_mod, "WATCH_S", 0)
+    monkeypatch.setattr(backend_mod, "EXIT_WAIT_MS", 20)
+    _play(backend, 1, True)  # first sight: the cache is the baseline, nothing is asked
+    qapp.processEvents()
+    assert calls == []
+    shop_answers = shop.achievements.__closure__  # the answers dict lives in the closure of ask
+    answers = next(c.cell_contents for c in shop_answers if isinstance(c.cell_contents, dict))
+    answers["1"] = [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", "2026-02-03T00:00:00Z")]
+    _play(backend, 1, True)  # due now
+    _until(qapp, lambda: heard and not backend._syncing)
+    assert calls == ["1"] and heard == ["Achievement unlocked: Alpha: Second"] and backend.status == "Achievement unlocked: Alpha: Second"
+    _play(backend, 1, False)  # it quit: one more, after the wait
+    _until(qapp, lambda: calls == ["1", "1"] and not backend._syncing)
+    assert heard == ["Achievement unlocked: Alpha: Second"]  # nothing new, nothing announced
+    backend.closeDown()
+
+
+def test_watching_a_game_stops_at_the_hourly_budget_and_when_the_setting_is_off(qapp, tmp_path, monkeypatch):
+    from ludex.achievements import set_achievement_sync
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    monkeypatch.setattr(backend_mod, "WATCH_PER_HOUR", 2)
+    for _ in range(4):
+        backend._watch_sync(1, 0)
+        _until(qapp, lambda: not backend._syncing)
+    assert calls == ["1", "1"]
+    backend._watch_calls.clear()
+    set_achievement_sync(backend._conn, False)
+    backend._watch_sync(1, 0)
+    qapp.processEvents()
+    assert calls == ["1", "1"]
+    backend.closeDown()
+
+
+def test_the_watch_asks_the_copy_being_played_and_makes_one_request(qapp, tmp_path):
+    from ludex.plugins import Achievement
+
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    asked: list[tuple[str, str]] = []
+    providers = {}
+    for store in ("shop", "other"):
+        add_account(paths, "m", store, {})
+        import_account(conn, "m", [OwnedGame(store, "1", "Alpha")], store=store)
+        providers[store] = Provider(store, "s", (), achievements=lambda config, store_id, store=store: asked.append((store, store_id)) or [Achievement("a", "A", "", None)])
+    add_account(paths, "n", "shop", {})
+    conn.close()
+    backend = _launcher(paths, providers).backend
+    backend._keys = {("other", "1")}  # the copy installed here is the one that runs
+    assert backend._watch_sync(1, 0) is True
+    _until(qapp, lambda: not backend._syncing)
+    assert asked == [("other", "1")]
+    backend.closeDown()
+
+
+def test_an_exit_check_is_void_when_the_game_starts_again_and_waits_for_a_budget_slot(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    backend = _launcher(paths, {"shop": shop}).backend
+    backend._poll.stop()
+    monkeypatch.setattr(backend_mod, "EXIT_WAIT_MS", 20)
+    _play(backend, 1, True)
+    _play(backend, 1, False)  # an exit check is due in 20 ms ...
+    _play(backend, 1, True)  # ... but the game started again
+    for _ in range(40):
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert calls == []
+    _play(backend, 1, False)
+    backend._watch_calls = [time.monotonic() - 3599.4] * backend_mod.WATCH_PER_HOUR  # the budget is used up, a slot frees in ~1.6 s
+    _until(qapp, lambda: calls == ["1"] and not backend._syncing, 6)
     backend.closeDown()
