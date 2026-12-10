@@ -18,7 +18,6 @@ from urllib.parse import quote, urlsplit
 
 import json
 import re
-import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +27,7 @@ import httpx
 import vdf
 
 from .. import __version__
-from ..plugins import MAX_COVER_BYTES, ConfigField, FetchResult, GameContext, GameLocation, GameTab, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError, TabPage, TabRequest, ViewDetail, ViewRow, ViewTable
+from ..plugins import MAX_COVER_BYTES, Achievement, ConfigField, FetchResult, GameLocation, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError
 from .procs import processes
 from .steam_cache import cached_games
 
@@ -158,10 +157,20 @@ def _line(value: object) -> str:
     return _CONTROL.sub(" ", value).strip() if isinstance(value, str) else ""
 
 
-def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client | None, base_url: str) -> list[dict[str, Any]]:
-    """The player's achievements for one app, unlocked newest first and then locked in Steam's order."""
+def _unlocked_at(stamp: object) -> str:
+    if isinstance(stamp, int) and not isinstance(stamp, bool) and 0 < stamp < 4102444800:
+        return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return ""  # unlocked at an unknown time
+
+
+def achievements(config: Mapping[str, str], store_id: str, *, client: httpx.Client | None = None, base_url: str = DEFAULT_BASE_URL) -> list[Achievement]:
+    """The player's achievements for one app: one Web API call. Ids are Steam's ``apiname``, which survives reordering."""
+    if not (store_id.isascii() and store_id.isdigit() and len(store_id) <= 12):
+        raise SourceError("steam_bad_app", "not a Steam app id")
     api_key = config.get("api_key")
     steam_id = config.get("steam_id")
+    if not api_key:
+        raise SourceError("invalid_config", "Steam achievements need a Web API key in the account")
     if not steam_id:
         try:
             steam_id = _detect_steam_id(_steam_dir(config))
@@ -169,7 +178,7 @@ def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client |
             steam_id = None
     if not (isinstance(api_key, str) and _API_KEY.fullmatch(api_key) and isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id)):
         raise SourceError("invalid_config", "steam_id must be 17 digits and api_key 32 hex characters")
-    params = {"appid": app_id, "steamid": steam_id, "l": "english", "format": "json"}
+    params = {"appid": str(int(store_id)), "steamid": steam_id, "l": "english", "format": "json"}
     headers = {"x-webapi-key": api_key}  # a header keeps the key out of URLs that clients may log
     path = "ISteamUserStats/GetPlayerAchievements/v1/"
     if client is not None:
@@ -200,50 +209,12 @@ def _achievements(config: Mapping[str, str], app_id: str, client: httpx.Client |
         raise _bad_response()
     found = []
     for index, entry in enumerate(entries):
+        api_name = _line(entry.get("apiname"))
+        if not api_name:
+            raise _bad_response()
         unlocked = entry.get("achieved") == 1
-        stamp = entry.get("unlocktime")
-        when = int(stamp) if unlocked and isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0 else 0
-        name = _line(entry.get("name")) or _line(entry.get("apiname")) or f"Achievement {index + 1}"
-        found.append({"id": str(index), "name": name, "description": _line(entry.get("description")), "unlocked": unlocked, "when": when})
-    found.sort(key=lambda e: (not e["unlocked"], -e["when"]))
+        found.append(Achievement(api_name, _line(entry.get("name")) or api_name, _line(entry.get("description")), _unlocked_at(entry.get("unlocktime")) if unlocked else None))
     return found
-
-
-def _when(entry: dict[str, Any]) -> str:
-    if not entry["unlocked"]:
-        return "Locked"
-    if not entry["when"]:
-        return "Unlocked"
-    try:
-        return datetime.fromtimestamp(entry["when"], timezone.utc).strftime("%Y-%m-%d")
-    except (OverflowError, OSError, ValueError):
-        return "Unlocked"
-
-
-def achievements_tab(config: Mapping[str, str], app_id: str, *, client: httpx.Client | None = None, base_url: str = DEFAULT_BASE_URL) -> GameTab:
-    """The Achievements tab of one app: one Web API call (made on first use and kept), then paged and searched locally."""
-    cache: list[list[dict[str, Any]]] = []
-    lock = threading.Lock()
-
-    def page(request: TabRequest) -> TabPage:
-        with lock:  # a second request during the first load waits for it instead of calling Steam again
-            if not cache:
-                cache.append(_achievements(config, app_id, client, base_url))
-            everything = cache[0]
-        if not everything:
-            return TabPage((ViewDetail((("Achievements", "This game has no achievements."),)),), False, 0)
-        needle = request.query.casefold()
-        shown = [e for e in everything if not needle or needle in e["name"].casefold() or needle in e["description"].casefold()]
-        chunk = shown[request.offset:request.offset + request.limit]
-        unlocked = sum(1 for e in everything if e["unlocked"])
-        rows = tuple(ViewRow(e["id"], (e["name"], e["description"] or "-", _when(e))) for e in chunk)
-        return TabPage(
-            (ViewDetail((("Unlocked", f"{unlocked} of {len(everything)}"),)), ViewTable(("Achievement", "Description", "Unlocked"), rows)),
-            request.offset + len(chunk) < len(shown),
-            len(shown),
-        )
-
-    return GameTab("achievements", "Achievements", page, searchable=True)
 
 
 def _load_vdf(path: Path, limit: int = _MAX_VDF_BYTES) -> dict[str, Any]:
@@ -552,13 +523,6 @@ def game_location(config: Mapping[str, str], store_id: str) -> GameLocation:
     return fallback
 
 
-def game_tabs(store: str, store_id: str, context: GameContext, config: Mapping[str, str]) -> list[GameTab]:
-    """Steam's own games get an Achievements tab when the account has a Web API key."""
-    if store != "steam" or not (store_id.isascii() and store_id.isdigit() and len(store_id) <= 12) or not config.get("api_key"):
-        return []
-    return [achievements_tab(config, str(int(store_id)))]
-
-
 PLUGIN = Provider(
     name="steam",
     help="Steam library: Web API with a key (full, needs public game details), otherwise the local Steam folder (installed and cached licensed games)",
@@ -579,5 +543,5 @@ PLUGIN = Provider(
     install_url=lambda store_id: f"steam://install/{quote(store_id, safe='')}",
     launch_url=lambda store_id: f"steam://rungameid/{quote(store_id, safe='')}",
     game_location=game_location,
-    game_tabs=game_tabs,
+    achievements=achievements,
 )

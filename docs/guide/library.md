@@ -55,6 +55,20 @@ ludex review --dismiss 3       # keep that pair separate
 ludex dedupe --dry-run         # preview joining games matched to one database entry
 ```
 
+## Achievements
+
+Stores whose plugin supports it (Steam, with a Web API key and public game details) report the achievements of the games you own. ludex keeps the answers in its database and never shows a figure it did not get whole.
+
+```sh
+ludex achievements --sync              # ask for games never asked or played since (25 per run; --limit N, --force for all)
+ludex achievements                     # every game with achievements and its progress, from the cache
+ludex achievements --incomplete --sort unlocked
+ludex achievements "Portal"            # one game: unlocked first with their dates
+ludex achievements "Portal" --sync     # ask again for this game
+```
+
+A rate limit, a rejected key or a private profile ends the run for that account and says why; a game that fails keeps its previous list. `ludex show` also prints a game's progress.
+
 ## Scripting
 
 `--json` comes before the command and prints `{"ok": true, "data": ...}` to stdout; errors go to stderr as `{"ok": false, "error": {"code", "message"}}`.

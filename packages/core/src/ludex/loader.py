@@ -112,9 +112,9 @@ def _with_settings(function, name: str):
 
 
 def _bind_settings(provider: Provider) -> Provider:
-    """Give ``search``/``metadata``/``match``/``cover``/``cover_by_title``/``actions``/``game_tabs``/``launch_env`` functions that declare ``settings`` the plugin's settings, read per call."""
+    """Give ``search``/``metadata``/``match``/``cover``/``cover_by_title``/``actions``/``game_tabs``/``launch_env``/``achievements`` functions that declare ``settings`` the plugin's settings, read per call."""
     bound = {}
-    for attr in ("search", "metadata", "match", "cover", "cover_by_title", "actions", "game_tabs", "launch_env"):
+    for attr in ("search", "metadata", "match", "cover", "cover_by_title", "actions", "game_tabs", "launch_env", "achievements"):
         function = getattr(provider, attr)
         try:
             wants = function is not None and "settings" in inspect.signature(function).parameters
