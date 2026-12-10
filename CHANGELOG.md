@@ -4,6 +4,12 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.68.1] - 2026-12-10
+
+### Fixed
+
+- **gui:** an account refresh asked for while an achievement check of a running game was running no longer fails with "refresh skipped": the refresh waits for the check, and new checks wait for a refresh. A new unlock of a game being played is announced on the desktop whichever update found it (before, only the check of the running game did).
+
 ## [0.68.0] - 2026-12-10
 
 ### Added
