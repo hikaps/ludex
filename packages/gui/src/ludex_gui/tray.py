@@ -15,6 +15,9 @@ class Announcer(QObject):
         super().__init__(parent)
         self._window, self._icon = window, icon
         self._tray: QSystemTrayIcon | None = None
+        self._hider = QTimer(self)
+        self._hider.setSingleShot(True)
+        self._hider.timeout.connect(self._hide)
 
     @Slot(str)
     def announce(self, text: str) -> None:
@@ -24,7 +27,7 @@ class Announcer(QObject):
             self._tray = QSystemTrayIcon(self._icon, self)
         self._tray.show()
         self._tray.showMessage("Ludex", text, self._icon, SHOWN_MS)
-        QTimer.singleShot(SHOWN_MS + 2000, self._hide)
+        self._hider.start(SHOWN_MS + 2000)  # restarted by each message, so a second one is not cut short
 
     def _hide(self) -> None:
         if self._tray is not None:

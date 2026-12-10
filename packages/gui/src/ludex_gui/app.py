@@ -17,6 +17,7 @@ import sqlite3
 
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
@@ -115,7 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     paths = state_paths()
     previous_umask = os.umask(0o077)
     try:
-        app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+        app = QApplication.instance() or QApplication(sys.argv[:1])  # QApplication: the X11 tray fallback is a widget
         app.setApplicationName("ludex")
         app.setDesktopFileName(desktop.ICON)
         app.setWindowIcon(QIcon(str(resources.files("ludex_gui") / "assets" / "ludex.svg")))

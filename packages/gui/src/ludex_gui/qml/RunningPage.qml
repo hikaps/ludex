@@ -24,6 +24,9 @@ Rectangle {
     // The game the dialog asks about quit: never let a Yes land on whatever runs next.
     onPlayingChanged: if (stopConfirm.visible && playing.gameId !== stopping.gameId) stopConfirm.close()
 
+    property string unlock: ""   // the status bar is under this screen, so a new unlock is shown here
+    Connections { target: backend; function onUnlocked(text) { page.unlock = text; unlockTimer.restart() } }
+    Timer { id: unlockTimer; interval: 10000; onTriggered: page.unlock = "" }
     Timer { running: page.visible; interval: 1000; repeat: true; onTriggered: page.now = Date.now() }
 
     ColumnLayout {
@@ -41,6 +44,7 @@ Rectangle {
         }
         Txt { objectName: "runningElapsed"; Layout.alignment: Qt.AlignHCenter; text: page.elapsed(page.seconds); font.pixelSize: 28; color: Theme.muted }
         Txt { objectName: "runningAchievements"; visible: backend.nowPlayingAchievements !== ""; Layout.alignment: Qt.AlignHCenter; text: "Achievements  " + backend.nowPlayingAchievements; font.pixelSize: 20; color: Theme.muted }
+        Txt { objectName: "runningUnlock"; visible: page.unlock !== ""; Layout.alignment: Qt.AlignHCenter; text: "\u2605 " + page.unlock; font.pixelSize: 20; color: Theme.accent }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 24

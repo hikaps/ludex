@@ -40,7 +40,7 @@ from ludex.running import game_pids, running_games, stop_running_game
 from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
-from ludex.achievements import achievement_summary, sync_achievements, get_achievement_sync
+from ludex.achievements import DEFAULT_LIMIT, achievement_summary, sync_achievements, get_achievement_sync
 from ludex.refresh import get_auto_refresh, refresh_all
 from ludex.runners import find_runners
 from ludex.storage import connect, writer_lock
@@ -115,6 +115,7 @@ class Backend(QObject):
     activityChanged = Signal()
     nowPlayingChanged = Signal()
     gameRaised = Signal(bool)  # the answer to focusGame: whether a window of the game was raised
+    unlocked = Signal(str)  # new unlocks found by any update: shown on the Now playing screen, which covers the status bar
     achievementsUnlocked = Signal(str)  # new unlocks found while the user plays: the text to announce outside the window
     gameExited = Signal()  # a game that was running has quit: the launcher should take the focus back
     reviewChanged = Signal()
@@ -178,6 +179,7 @@ class Backend(QObject):
         self._details_tried: set[int] = set()
         self.games = GameModel(self)
         self._syncing = False
+        self._scan_after = False
         self._live: set[int] = set()  # games seen running at the last poll
         self._watched: dict[int, float] = {}  # running game id -> when its achievements were last asked about
         self._watch_calls: list[float] = []  # when the last hour's watch calls were made
@@ -745,24 +747,31 @@ class Backend(QObject):
         for game in live:
             if game not in self._watched:
                 self._watched[game] = now  # what the cache holds now is the baseline
-            elif now - self._watched[game] >= WATCH_S:
-                self._watched[game] = now
-                self._watch_sync(game, 0)
+            elif now - self._watched[game] >= WATCH_S and self._watch_sync(game, 0):
+                self._watched[game] = now  # a check that was not admitted stays due
 
-    def _watch_sync(self, game_id: int, retries: int) -> None:
-        """One forced update of a game being played; busy or over budget, it waits for the next turn (the exit update retries a few times)."""
+    def _watch_sync(self, game_id: int, retries: int) -> bool:
+        """One forced update (a single copy, so one store request) of a game being played; True when it started.
+
+        Busy or over budget, it waits for the next turn; the exit update retries a few times, also when a library write held the lock.
+        """
         if self._sync_stop.is_set() or not get_achievement_sync(self._conn):
-            return
+            return False
         now = time.monotonic()
         self._watch_calls = [t for t in self._watch_calls if now - t < 3600]
-        if len(self._watch_calls) >= WATCH_PER_HOUR:
-            return
-        if self._syncing or self._ach.busy:
+
+        def again() -> None:
             if retries:
                 QTimer.singleShot(10000, lambda: self._watch_sync(game_id, retries - 1))
-            return
+
+        if len(self._watch_calls) >= WATCH_PER_HOUR:
+            return False
+        if self._syncing or self._ach.busy:
+            again()
+            return False
         self._watch_calls.append(now)
-        self._sync_achievements(games=[game_id], force=True)
+        self._sync_achievements(games=[game_id], force=True, limit=1, announce=True, locked=again)
+        return True
 
     def _handoff_expired(self, game_id: int, launch: int) -> None:
         """The client was asked to start the game and nothing ever showed it running."""
@@ -916,9 +925,19 @@ class Backend(QObject):
 
     # --- achievements ---------------------------------------------------------------------------------------
 
-    def _sync_achievements(self, games: list[int] | None = None, force: bool = False) -> None:
-        """Quietly ask the stores about the games that may have new achievements (never asked, played since), or about ``games`` now, when the user allows it."""
-        if self._syncing or not get_achievement_sync(self._conn):
+    def _sync_achievements(
+        self, games: list[int] | None = None, force: bool = False, limit: int = DEFAULT_LIMIT, announce: bool = False,
+        locked: Callable[[], None] | None = None,
+    ) -> None:
+        """Quietly ask the stores about the games that may have new achievements (never asked, played since), or about ``games`` now, when the user allows it.
+
+        ``announce`` also sends new unlocks to the desktop; ``locked`` is called when a library write held the import lock.
+        """
+        if not get_achievement_sync(self._conn):
+            return
+        if self._syncing:
+            if games is None:
+                self._scan_after = True  # the library scan the caller wanted runs when this one ends
             return
         self._syncing = True
         self._ach.set_background(True)
@@ -928,7 +947,7 @@ class Backend(QObject):
         def work() -> Any:
             conn = connect(paths.database)
             try:
-                return sync_achievements(paths, conn, sources, games=games, force=force, should_stop=self._sync_stop.is_set)
+                return sync_achievements(paths, conn, sources, games=games, force=force, limit=limit, should_stop=self._sync_stop.is_set)
             except LudexError as exc:
                 if exc.code == "import_in_progress":  # a refresh or a details fetch writes right now; the next start or refresh tries again
                     return None
@@ -944,14 +963,21 @@ class Backend(QObject):
             if error is not None:
                 self.notify(f"achievements: {error}", True)
                 return
+            if self._scan_after:
+                self._scan_after = False
+                self._sync_achievements()
             if result is None:
+                if locked is not None:
+                    locked()
                 return
             parts = []
             if result.new:
                 names = ", ".join(f"{n.title}: {n.name}" for n in result.new[:3]) + ("…" if len(result.new) > 3 else "")
                 text = f"Achievement unlocked: {names}" if len(result.new) == 1 else f"{len(result.new)} achievements unlocked: {names}"
                 parts.append(text)
-                self.achievementsUnlocked.emit(text)
+                self.unlocked.emit(text)
+                if announce:
+                    self.achievementsUnlocked.emit(text)
             parts += [f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())]
             if parts:
                 self.notify("; ".join(parts) if not result.problems else "achievements: " + "; ".join(parts), bool(result.problems))

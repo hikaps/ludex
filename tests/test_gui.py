@@ -1776,6 +1776,7 @@ def test_a_running_game_is_asked_about_now_and_then_and_once_after_it_quits(qapp
     backend.autoRefresh()
     _until(qapp, lambda: not backend._syncing and len(calls) == 3)  # the baseline
     calls.clear()
+    backend._poll.stop()  # the test drives the running state itself
     heard: list[str] = []
     backend.achievementsUnlocked.connect(heard.append)
     monkeypatch.setattr(backend_mod, "WATCH_S", 0)
