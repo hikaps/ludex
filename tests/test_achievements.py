@@ -350,3 +350,15 @@ def test_completion_sorts_by_the_exact_ratio_not_the_rounded_percent(tmp_path):
     _sync(paths, conn, shop)
     assert [g.title for g in library_achievements(conn)] == ["Few", "Many"]  # 2/3 beats 66/100 though both show 66%
     assert [g.title for g in library_achievements(conn, "unlocked")] == ["Many", "Few"]
+
+
+def test_a_run_can_target_one_copy_and_cap_the_requests_made(tmp_path):
+    paths, conn = _library(tmp_path, stores=("shop", "other"), games=(("1", "Hades"),))
+    shop, other = Shop("shop"), Shop("other")
+    sources = {"shop": shop.provider, "other": other.provider}
+    sync_achievements(paths, conn, sources, copy=("other", "1"), force=True)
+    assert shop.calls == [] and other.calls == ["1"]
+    shop.answers["1"] = SourceError("profile_private", "private")
+    other.calls.clear()
+    result = sync_achievements(paths, conn, sources, force=True, max_requests=1)
+    assert shop.calls == ["1"] and other.calls == [] and "shop:m" in result.problems  # a refused answer used the request too

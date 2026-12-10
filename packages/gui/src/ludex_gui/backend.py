@@ -40,7 +40,7 @@ from ludex.running import game_pids, running_games, stop_running_game
 from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
-from ludex.achievements import DEFAULT_LIMIT, achievement_summary, sync_achievements, get_achievement_sync
+from ludex.achievements import achievement_summary, sync_achievements, get_achievement_sync
 from ludex.refresh import get_auto_refresh, refresh_all
 from ludex.runners import find_runners
 from ludex.storage import connect, writer_lock
@@ -180,6 +180,7 @@ class Backend(QObject):
         self.games = GameModel(self)
         self._syncing = False
         self._scan_after = False
+        self._exits: dict[int, int] = {}  # game id -> the latest exit check's token; a restart bumps it
         self._live: set[int] = set()  # games seen running at the last poll
         self._watched: dict[int, float] = {}  # running game id -> when its achievements were last asked about
         self._watch_calls: list[float] = []  # when the last hour's watch calls were made
@@ -742,35 +743,53 @@ class Backend(QObject):
         now = time.monotonic()
         for game in self._live - live:
             self._watched.pop(game, None)
-            QTimer.singleShot(EXIT_WAIT_MS, lambda game=game: self._watch_sync(game, 3))
+            token = self._exits[game] = self._exits.get(game, 0) + 1
+            QTimer.singleShot(EXIT_WAIT_MS, lambda game=game, token=token: self._watch_sync(game, 3, token))
         self._live = live
         for game in live:
             if game not in self._watched:
                 self._watched[game] = now  # what the cache holds now is the baseline
+                self._exits[game] = self._exits.get(game, 0) + 1  # an exit check left from an earlier session no longer applies
             elif now - self._watched[game] >= WATCH_S and self._watch_sync(game, 0):
                 self._watched[game] = now  # a check that was not admitted stays due
 
-    def _watch_sync(self, game_id: int, retries: int) -> bool:
-        """One forced update (a single copy, so one store request) of a game being played; True when it started.
+    def _watch_copy(self, game_id: int) -> tuple[str, str] | None:
+        """The copy being played: an installed one whose store reports achievements, else any such copy; None when no store does."""
+        try:
+            ownership = get_game(self._conn, game_id)["ownership"]
+        except LudexError:
+            return None
+        capable = [(o["store"], str(o["store_id"])) for o in ownership if not o["removed"] and getattr(self._sources.get(o["store"]), "achievements", None)]
+        return next((c for c in capable if c in self._keys), capable[0] if capable else None)
 
-        Busy or over budget, it waits for the next turn; the exit update retries a few times, also when a library write held the lock.
+    def _watch_sync(self, game_id: int, retries: int, token: int | None = None) -> bool:
+        """One check (one store request, for the copy being played) of a game; False when it must wait for another turn.
+
+        ``token`` marks an exit check: it is void once the game has started again. Busy or after a library write, an exit
+        check retries a few times; over the hourly budget, it waits until a slot frees up.
         """
-        if self._sync_stop.is_set() or not get_achievement_sync(self._conn):
+        if self._sync_stop.is_set() or (token is not None and token != self._exits.get(game_id)) or not get_achievement_sync(self._conn):
             return False
+        copy = self._watch_copy(game_id)
+        if copy is None:
+            return True  # nothing to ask: no slot is spent and nothing is left due
         now = time.monotonic()
         self._watch_calls = [t for t in self._watch_calls if now - t < 3600]
 
         def again() -> None:
-            if retries:
-                QTimer.singleShot(10000, lambda: self._watch_sync(game_id, retries - 1))
+            if token is not None and retries:
+                QTimer.singleShot(10000, lambda: self._watch_sync(game_id, retries - 1, token))
 
         if len(self._watch_calls) >= WATCH_PER_HOUR:
+            if token is not None:
+                wait = int((self._watch_calls[0] + 3600 - now) * 1000) + 1000
+                QTimer.singleShot(wait, lambda: self._watch_sync(game_id, retries, token))
             return False
         if self._syncing or self._ach.busy:
             again()
             return False
         self._watch_calls.append(now)
-        self._sync_achievements(games=[game_id], force=True, limit=1, announce=True, locked=again)
+        self._sync_achievements(games=[game_id], force=True, copy=copy, max_requests=1, announce=True, locked=again)
         return True
 
     def _handoff_expired(self, game_id: int, launch: int) -> None:
@@ -926,14 +945,14 @@ class Backend(QObject):
     # --- achievements ---------------------------------------------------------------------------------------
 
     def _sync_achievements(
-        self, games: list[int] | None = None, force: bool = False, limit: int = DEFAULT_LIMIT, announce: bool = False,
-        locked: Callable[[], None] | None = None,
+        self, games: list[int] | None = None, force: bool = False, copy: tuple[str, str] | None = None,
+        max_requests: int | None = None, announce: bool = False, locked: Callable[[], None] | None = None,
     ) -> None:
         """Quietly ask the stores about the games that may have new achievements (never asked, played since), or about ``games`` now, when the user allows it.
 
         ``announce`` also sends new unlocks to the desktop; ``locked`` is called when a library write held the import lock.
         """
-        if not get_achievement_sync(self._conn):
+        if self._sync_stop.is_set() or not get_achievement_sync(self._conn):
             return
         if self._syncing:
             if games is None:
@@ -941,13 +960,12 @@ class Backend(QObject):
             return
         self._syncing = True
         self._ach.set_background(True)
-        self._sync_stop.clear()
         paths, sources = self._paths, self._sources
 
         def work() -> Any:
             conn = connect(paths.database)
             try:
-                return sync_achievements(paths, conn, sources, games=games, force=force, limit=limit, should_stop=self._sync_stop.is_set)
+                return sync_achievements(paths, conn, sources, games=games, force=force, copy=copy, max_requests=max_requests, should_stop=self._sync_stop.is_set)
             except LudexError as exc:
                 if exc.code == "import_in_progress":  # a refresh or a details fetch writes right now; the next start or refresh tries again
                     return None
@@ -960,12 +978,12 @@ class Backend(QObject):
             self._ach.set_background(False)
             self.reload()  # each copy is committed on its own, so even an aborted run may have stored answers
             self._ach.reread()
+            if self._scan_after:  # a library scan was asked for while this ran, whatever became of it
+                self._scan_after = False
+                self._sync_achievements()
             if error is not None:
                 self.notify(f"achievements: {error}", True)
                 return
-            if self._scan_after:
-                self._scan_after = False
-                self._sync_achievements()
             if result is None:
                 if locked is not None:
                     locked()

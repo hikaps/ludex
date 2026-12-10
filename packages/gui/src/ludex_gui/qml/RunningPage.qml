@@ -44,7 +44,7 @@ Rectangle {
         }
         Txt { objectName: "runningElapsed"; Layout.alignment: Qt.AlignHCenter; text: page.elapsed(page.seconds); font.pixelSize: 28; color: Theme.muted }
         Txt { objectName: "runningAchievements"; visible: backend.nowPlayingAchievements !== ""; Layout.alignment: Qt.AlignHCenter; text: "Achievements  " + backend.nowPlayingAchievements; font.pixelSize: 20; color: Theme.muted }
-        Txt { objectName: "runningUnlock"; visible: page.unlock !== ""; Layout.alignment: Qt.AlignHCenter; text: "\u2605 " + page.unlock; font.pixelSize: 20; color: Theme.accent }
+        Txt { objectName: "runningUnlock"; visible: page.unlock !== ""; Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: page.width - 160; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; text: "\u2605 " + page.unlock; font.pixelSize: 20; color: Theme.accent }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 24

@@ -1,6 +1,8 @@
 """A desktop message for news the user would miss while the launcher is behind a game."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import QObject, QTimer, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QSystemTrayIcon
@@ -23,10 +25,11 @@ class Announcer(QObject):
     def announce(self, text: str) -> None:
         if self._window.isActive() or not QSystemTrayIcon.isSystemTrayAvailable():
             return  # the in-app notice already shows it, or nobody can see a tray message
+        # The text is escaped: Plasma reads a notification body as markup (a legacy X11 tray would show the escapes).
         if self._tray is None:
             self._tray = QSystemTrayIcon(self._icon, self)
         self._tray.show()
-        self._tray.showMessage("Ludex", text, self._icon, SHOWN_MS)
+        self._tray.showMessage("Ludex", escape(text, quote=False), self._icon, SHOWN_MS)
         self._hider.start(SHOWN_MS + 2000)  # restarted by each message, so a second one is not cut short
 
     def _hide(self) -> None:
