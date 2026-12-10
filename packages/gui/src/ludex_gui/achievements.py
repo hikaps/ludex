@@ -81,7 +81,7 @@ class AchievementsController(QObject):
         """Point at a game (the one the page opened) and read what is cached for it."""
         if game_id != self._game_id:
             self._generation += 1
-            self._busy, self._error = False, ""
+            self._error = ""  # a refresh still running keeps the tab busy until it ends
         self._game_id = game_id
         self._read()
 
@@ -129,19 +129,20 @@ class AchievementsController(QObject):
         run_async(work, lambda result, error: self._refreshed(generation, result, error))
 
     def _refreshed(self, generation: int, result: Any, error: str | None) -> None:
+        self._busy = False
+        new = getattr(result, "new", ())
+        if new:
+            names = ", ".join(u.name for u in new[:3])
+            self.notice.emit(f"{len(new)} achievement{'s' if len(new) > 1 else ''} unlocked: {names}" + ("…" if len(new) > 3 else ""), False)
         if generation != self._generation:  # the page moved to another game; only the library's figures changed
+            self.changed.emit()
             self.updated.emit()
             return
-        self._busy = False
         if error is not None:
             self._error = plain(error)
         elif result.problems:
             self._error = plain(next(iter(result.problems.values())))
         elif result.failed:
             self._error = "The store did not answer; try again later."
-        new = getattr(result, "new", ())
-        if new:
-            names = ", ".join(u.name for u in new[:3])
-            self.notice.emit(f"{len(new)} achievement{'s' if len(new) > 1 else ''} unlocked: {names}" + ("…" if len(new) > 3 else ""), False)
         self._read()
         self.updated.emit()

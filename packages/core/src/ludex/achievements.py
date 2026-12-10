@@ -266,6 +266,8 @@ def sync_achievements(
     games: Sequence[int] | None = None,
     force: bool = False,
     limit: int = DEFAULT_LIMIT,
+    copy: tuple[str, str] | None = None,
+    max_requests: int | None = None,
     report: Callable[[int, int], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> SyncResult:
@@ -275,11 +277,15 @@ def sync_achievements(
     asked (played-since first, then never asked, then old failures, then the oldest). ``report(done, total)``
     runs after each copy asked. A stop-class error (rate limit, auth, bad config, private profile) ends the run
     for that account without using up the limit, and any other failure only skips that copy.
+    ``copy`` limits the run to the copies with that ``(store, store_id)``; ``max_requests`` caps the calls made to
+    plugins, stop-class answers included (so a caller can promise one request).
     ponytail: sequential on purpose, so a plugin's own rate limit holds.
     """
     if limit < 1:
         raise LudexError("invalid_limit", "limit must be at least 1")
     candidates = _candidates(conn, sources, games)
+    if copy is not None:
+        candidates = [c for c in candidates if (c[2], c[3]) == copy]
     state = {(r["store"], r["store_id"], r["account"]): r for r in conn.execute("SELECT store, store_id, account, synced_at, error FROM achievement_sync").fetchall()}
     played = {}
     if any(c[2:] in state for c in candidates):
@@ -311,8 +317,9 @@ def sync_achievements(
     new: list[NewUnlock] = []
     problems: dict[str, str] = {}
     blocked: set[str] = set()
+    requests = 0
     for _, (game_id, title, store, store_id, account) in wanted:
-        if attempts >= limit:
+        if attempts >= limit or (max_requests is not None and requests >= max_requests):
             break
         ref = f"{store}:{account}"
         if ref in blocked:
@@ -320,6 +327,7 @@ def sync_achievements(
         if should_stop is not None and should_stop():
             return SyncResult(synced, unchanged, failed, len(candidates) - attempts, True, tuple(new), problems)
         attempts += 1
+        requests += 1
         before = state.get((store, store_id, account))
         outcome = _sync_copy(paths, conn, sources[store], game_id, title, store, store_id, account, before["synced_at"] if before is not None else None)
         if outcome[0] == "stop":

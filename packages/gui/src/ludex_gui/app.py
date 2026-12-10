@@ -17,6 +17,7 @@ import sqlite3
 
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
@@ -28,6 +29,7 @@ from ludex.playtime import Played, play_stats
 from ludex.plugins import Provider
 
 from . import desktop
+from .tray import Announcer
 from .backend import Backend
 from .gamepad import Gamepad, open_sdl_source
 
@@ -114,7 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     paths = state_paths()
     previous_umask = os.umask(0o077)
     try:
-        app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+        app = QApplication.instance() or QApplication(sys.argv[:1])  # QApplication: the X11 tray fallback is a widget
         app.setApplicationName("ludex")
         app.setDesktopFileName(desktop.ICON)
         app.setWindowIcon(QIcon(str(resources.files("ludex_gui") / "assets" / "ludex.svg")))
@@ -126,6 +128,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if launcher.window is None:
             return 1
+        announcer = Announcer(launcher.window, app.windowIcon())
+        launcher.backend.achievementsUnlocked.connect(announcer.announce)
         source = open_sdl_source()
         gamepad = Gamepad(launcher.window, source) if source is not None else None
         if source is None and args.console:

@@ -1759,3 +1759,99 @@ def test_now_playing_progress_follows_the_cache_and_a_running_update_blocks_refr
     backend.achievements.refresh()
     assert backend.achievements.busy is True and calls == ["1", "2", "3"]  # no second ask while the update runs
     backend.closeDown()
+
+
+def _play(backend, game_id: int, on: bool) -> None:
+    backend._by_client = {game_id} if on else set()
+    backend._show_activity()
+
+
+def test_a_running_game_is_asked_about_now_and_then_and_once_after_it_quits(qapp, tmp_path, monkeypatch):
+    from ludex.plugins import Achievement
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend.autoRefresh()
+    _until(qapp, lambda: not backend._syncing and len(calls) == 3)  # the baseline
+    calls.clear()
+    backend._poll.stop()  # the test drives the running state itself
+    heard: list[str] = []
+    backend.achievementsUnlocked.connect(heard.append)
+    monkeypatch.setattr(backend_mod, "WATCH_S", 0)
+    monkeypatch.setattr(backend_mod, "EXIT_WAIT_MS", 20)
+    _play(backend, 1, True)  # first sight: the cache is the baseline, nothing is asked
+    qapp.processEvents()
+    assert calls == []
+    shop_answers = shop.achievements.__closure__  # the answers dict lives in the closure of ask
+    answers = next(c.cell_contents for c in shop_answers if isinstance(c.cell_contents, dict))
+    answers["1"] = [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", "2026-02-03T00:00:00Z")]
+    _play(backend, 1, True)  # due now
+    _until(qapp, lambda: heard and not backend._syncing)
+    assert calls == ["1"] and heard == ["Achievement unlocked: Alpha: Second"] and backend.status == "Achievement unlocked: Alpha: Second"
+    _play(backend, 1, False)  # it quit: one more, after the wait
+    _until(qapp, lambda: calls == ["1", "1"] and not backend._syncing)
+    assert heard == ["Achievement unlocked: Alpha: Second"]  # nothing new, nothing announced
+    backend.closeDown()
+
+
+def test_watching_a_game_stops_at_the_hourly_budget_and_when_the_setting_is_off(qapp, tmp_path, monkeypatch):
+    from ludex.achievements import set_achievement_sync
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    monkeypatch.setattr(backend_mod, "WATCH_PER_HOUR", 2)
+    for _ in range(4):
+        backend._watch_sync(1, 0)
+        _until(qapp, lambda: not backend._syncing)
+    assert calls == ["1", "1"]
+    backend._watch_calls.clear()
+    set_achievement_sync(backend._conn, False)
+    backend._watch_sync(1, 0)
+    qapp.processEvents()
+    assert calls == ["1", "1"]
+    backend.closeDown()
+
+
+def test_the_watch_asks_the_copy_being_played_and_makes_one_request(qapp, tmp_path):
+    from ludex.plugins import Achievement
+
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    asked: list[tuple[str, str]] = []
+    providers = {}
+    for store in ("shop", "other"):
+        add_account(paths, "m", store, {})
+        import_account(conn, "m", [OwnedGame(store, "1", "Alpha")], store=store)
+        providers[store] = Provider(store, "s", (), achievements=lambda config, store_id, store=store: asked.append((store, store_id)) or [Achievement("a", "A", "", None)])
+    add_account(paths, "n", "shop", {})
+    conn.close()
+    backend = _launcher(paths, providers).backend
+    backend._keys = {("other", "1")}  # the copy installed here is the one that runs
+    assert backend._watch_sync(1, 0) is True
+    _until(qapp, lambda: not backend._syncing)
+    assert asked == [("other", "1")]
+    backend.closeDown()
+
+
+def test_an_exit_check_is_void_when_the_game_starts_again_and_waits_for_a_budget_slot(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    backend = _launcher(paths, {"shop": shop}).backend
+    backend._poll.stop()
+    monkeypatch.setattr(backend_mod, "EXIT_WAIT_MS", 20)
+    _play(backend, 1, True)
+    _play(backend, 1, False)  # an exit check is due in 20 ms ...
+    _play(backend, 1, True)  # ... but the game started again
+    for _ in range(40):
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert calls == []
+    _play(backend, 1, False)
+    backend._watch_calls = [time.monotonic() - 3599.4] * backend_mod.WATCH_PER_HOUR  # the budget is used up, a slot frees in ~1.6 s
+    _until(qapp, lambda: calls == ["1"] and not backend._syncing, 6)
+    backend.closeDown()

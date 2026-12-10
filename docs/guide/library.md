@@ -92,7 +92,7 @@ Exit status is 0 on success, 1 for an expected error, 2 for a usage error.
 | `auto_details` | fetch details and covers for games on screen (the GUI) | yes |
 | `auto_match` | look up games no store describes in a database plugin, sending the title to it | no |
 | `auto_refresh` | the GUI imports every account when it starts | yes |
-| `achievement_sync` | the GUI updates achievements (games never asked or played since) when it starts and after a refresh | yes |
+| `achievement_sync` | the GUI updates achievements in the background: at start, after a refresh, and while a game runs | yes |
 | `steam_shortcuts`, `heroic_sideload` | `no` removes those games from the library | no |
 | `PLUGIN.SETTING` | a plugin's own settings; secrets are prompted for (`--secret` reads stdin) and never printed | |
 
