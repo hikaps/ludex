@@ -56,6 +56,9 @@ PAGE = 500  # the core's page size
 MAX_GAMES = 20000
 COVERS_AT_A_TIME = 2
 REFRESHING = "refreshing accounts…"
+WATCH_S = 300  # a running game's achievements are asked about this often ...
+EXIT_WAIT_MS = 30000  # ... and once this long after it quits (the store needs a moment to hear of the last unlock)
+WATCH_PER_HOUR = 12  # most such calls per hour, whatever the number of games
 STATUS_MS = 10000  # a message in the status bar goes away after this long (unless work is still going on)
 HANDOFF_MS = 90000  # a store client was asked to start the game (no job to follow): it shows Starting until the game is seen running, cancelled, or this long
 SORTS = ("title", "recent", "playtime", "installed", "achievements")
@@ -112,6 +115,7 @@ class Backend(QObject):
     activityChanged = Signal()
     nowPlayingChanged = Signal()
     gameRaised = Signal(bool)  # the answer to focusGame: whether a window of the game was raised
+    achievementsUnlocked = Signal(str)  # new unlocks found while the user plays: the text to announce outside the window
     gameExited = Signal()  # a game that was running has quit: the launcher should take the focus back
     reviewChanged = Signal()
     tabsChanged = Signal()
@@ -174,6 +178,9 @@ class Backend(QObject):
         self._details_tried: set[int] = set()
         self.games = GameModel(self)
         self._syncing = False
+        self._live: set[int] = set()  # games seen running at the last poll
+        self._watched: dict[int, float] = {}  # running game id -> when its achievements were last asked about
+        self._watch_calls: list[float] = []  # when the last hour's watch calls were made
         self._sync_stop = threading.Event()
         self._ach = AchievementsController(paths, self._conn, sources, self)
         self._ach.notice.connect(self.notify)
@@ -726,6 +733,36 @@ class Backend(QObject):
         if first != self._playing.get("gameId"):
             self._playing = {} if first is None else {"gameId": first, "title": self._title_of(first), "since": int(self._since[first] * 1000)}
             self.nowPlayingChanged.emit()
+        self._watch_games(live)
+
+    def _watch_games(self, live: set[int]) -> None:
+        """While a game runs, ask its store for new achievements now and then, and once after it quits."""
+        now = time.monotonic()
+        for game in self._live - live:
+            self._watched.pop(game, None)
+            QTimer.singleShot(EXIT_WAIT_MS, lambda game=game: self._watch_sync(game, 3))
+        self._live = live
+        for game in live:
+            if game not in self._watched:
+                self._watched[game] = now  # what the cache holds now is the baseline
+            elif now - self._watched[game] >= WATCH_S:
+                self._watched[game] = now
+                self._watch_sync(game, 0)
+
+    def _watch_sync(self, game_id: int, retries: int) -> None:
+        """One forced update of a game being played; busy or over budget, it waits for the next turn (the exit update retries a few times)."""
+        if self._sync_stop.is_set() or not get_achievement_sync(self._conn):
+            return
+        now = time.monotonic()
+        self._watch_calls = [t for t in self._watch_calls if now - t < 3600]
+        if len(self._watch_calls) >= WATCH_PER_HOUR:
+            return
+        if self._syncing or self._ach.busy:
+            if retries:
+                QTimer.singleShot(10000, lambda: self._watch_sync(game_id, retries - 1))
+            return
+        self._watch_calls.append(now)
+        self._sync_achievements(games=[game_id], force=True)
 
     def _handoff_expired(self, game_id: int, launch: int) -> None:
         """The client was asked to start the game and nothing ever showed it running."""
@@ -879,8 +916,8 @@ class Backend(QObject):
 
     # --- achievements ---------------------------------------------------------------------------------------
 
-    def _sync_achievements(self) -> None:
-        """Quietly ask the stores about the games that may have new achievements (never asked, played since), when the user allows it."""
+    def _sync_achievements(self, games: list[int] | None = None, force: bool = False) -> None:
+        """Quietly ask the stores about the games that may have new achievements (never asked, played since), or about ``games`` now, when the user allows it."""
         if self._syncing or not get_achievement_sync(self._conn):
             return
         self._syncing = True
@@ -891,7 +928,7 @@ class Backend(QObject):
         def work() -> Any:
             conn = connect(paths.database)
             try:
-                return sync_achievements(paths, conn, sources, should_stop=self._sync_stop.is_set)
+                return sync_achievements(paths, conn, sources, games=games, force=force, should_stop=self._sync_stop.is_set)
             except LudexError as exc:
                 if exc.code == "import_in_progress":  # a refresh or a details fetch writes right now; the next start or refresh tries again
                     return None
@@ -911,11 +948,13 @@ class Backend(QObject):
                 return
             parts = []
             if result.new:
-                names = ", ".join(f"{n.title}: {n.name}" for n in result.new[:3])
-                parts.append(f"{len(result.new)} new achievements: {names}" + ("…" if len(result.new) > 3 else ""))
+                names = ", ".join(f"{n.title}: {n.name}" for n in result.new[:3]) + ("…" if len(result.new) > 3 else "")
+                text = f"Achievement unlocked: {names}" if len(result.new) == 1 else f"{len(result.new)} achievements unlocked: {names}"
+                parts.append(text)
+                self.achievementsUnlocked.emit(text)
             parts += [f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())]
             if parts:
-                self.notify("achievements: " + "; ".join(parts) if result.problems else parts[0], bool(result.problems))
+                self.notify("; ".join(parts) if not result.problems else "achievements: " + "; ".join(parts), bool(result.problems))
 
         run_async(work, done)
 

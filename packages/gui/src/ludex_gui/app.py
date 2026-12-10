@@ -28,6 +28,7 @@ from ludex.playtime import Played, play_stats
 from ludex.plugins import Provider
 
 from . import desktop
+from .tray import Announcer
 from .backend import Backend
 from .gamepad import Gamepad, open_sdl_source
 
@@ -126,6 +127,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if launcher.window is None:
             return 1
+        announcer = Announcer(launcher.window, app.windowIcon())
+        launcher.backend.achievementsUnlocked.connect(announcer.announce)
         source = open_sdl_source()
         gamepad = Gamepad(launcher.window, source) if source is not None else None
         if source is None and args.console:

@@ -180,7 +180,7 @@ class SettingsController(QObject):
         sections: list[dict[str, Any]] = [
             {"id": "library", "title": "Library", "hint": "", "instant": True, "fields": [
                 _field("auto_refresh", "Import every account when ludex starts (stores are asked; turn off when offline)", _flag(get_auto_refresh(conn))),
-                _field("achievement_sync", "Update achievements when ludex starts (asks the stores about games never checked or played since)", _flag(get_achievement_sync(conn))),
+                _field("achievement_sync", "Update achievements in the background: at start, and while a game runs (asks the store about that game every 5 minutes)", _flag(get_achievement_sync(conn))),
                 _field("auto_details", "Fetch details and cover art for games on screen (the store sees their ids)", _flag(get_auto_details(conn))),
                 _field("auto_match", "Match games no store describes by name (sends the folder name to the database plugin)", _flag(get_auto_match(conn))),
             ]},
