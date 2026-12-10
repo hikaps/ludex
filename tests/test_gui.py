@@ -1855,3 +1855,57 @@ def test_an_exit_check_is_void_when_the_game_starts_again_and_waits_for_a_budget
     backend._watch_calls = [time.monotonic() - 3599.4] * backend_mod.WATCH_PER_HOUR  # the budget is used up, a slot frees in ~1.6 s
     _until(qapp, lambda: calls == ["1"] and not backend._syncing, 6)
     backend.closeDown()
+
+
+def test_a_refresh_asked_for_during_a_watch_check_waits_for_it_and_a_check_waits_for_a_refresh(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    paths, calls, _ = _achievement_world(tmp_path)
+    gate = threading.Event()
+
+    def slow(config, store_id):
+        calls.append(store_id)
+        gate.wait(5)  # the answer waits for the test
+        return []
+
+    refreshes: list[bool] = []
+    monkeypatch.setattr(backend_mod, "refresh_all", lambda paths, conn, sources: refreshes.append(True) or [])
+    backend = _launcher(paths, {"shop": Provider("shop", "s", (), achievements=slow)}).backend
+    backend._poll.stop()
+    assert backend._watch_sync(1, 0) is True
+    _until(qapp, lambda: calls == ["1"])  # the check is in flight
+    backend.startRefresh(True)
+    assert backend.refreshing is False and refreshes == []  # not run now: it would fight the check for the import lock
+    gate.set()
+    _until(qapp, lambda: refreshes == [True] and not backend.refreshing and not backend._syncing)
+    asked = len(calls)
+    backend._refreshing = True  # a refresh is running: a check waits for its turn
+    assert backend._watch_sync(1, 0) is False and len(calls) == asked
+    backend._refreshing = False
+    backend.closeDown()
+
+
+def test_an_unlock_of_a_game_being_played_is_announced_whichever_update_finds_it(qapp, tmp_path):
+    from ludex.plugins import Achievement
+
+    paths, calls, shop = _achievement_world(tmp_path)
+    backend = _launcher(paths, {"shop": shop}).backend
+    backend._poll.stop()
+    heard: list[str] = []
+    backend.achievementsUnlocked.connect(heard.append)
+    backend._sync_achievements(games=[1], force=True)  # the baseline
+    _until(qapp, lambda: not backend._syncing and calls == ["1"])
+    answers = next(c.cell_contents for c in shop.achievements.__closure__ if isinstance(c.cell_contents, dict))
+    answers["1"] = [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", "2026-02-03T00:00:00Z")]
+    backend._sync_achievements(games=[1], force=True)  # a scan, not a watch check; the game is not running
+    _until(qapp, lambda: len(calls) == 2 and not backend._syncing)
+    assert heard == []
+    answers["1"] = [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", None)]
+    backend._sync_achievements(games=[1], force=True)
+    _until(qapp, lambda: len(calls) == 3 and not backend._syncing)
+    backend._live = {1}
+    answers["1"] = [Achievement("a", "First", "", "2026-01-02T03:04:05Z"), Achievement("b", "Second", "", "2026-03-03T00:00:00Z")]
+    backend._sync_achievements(games=[1], force=True)  # still not a watch check, but the game is running
+    _until(qapp, lambda: heard and not backend._syncing)
+    assert heard == ["Achievement unlocked: Alpha: Second"]
+    backend.closeDown()

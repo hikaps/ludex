@@ -180,6 +180,8 @@ class Backend(QObject):
         self.games = GameModel(self)
         self._syncing = False
         self._scan_after = False
+        self._watch_running = False  # the running achievement update is a watch check
+        self._refresh_queued: bool | None = None  # an account refresh asked for during a watch check (its quiet flag), run when that ends
         self._exits: dict[int, int] = {}  # game id -> the latest exit check's token; a restart bumps it
         self._live: set[int] = set()  # games seen running at the last poll
         self._watched: dict[int, float] = {}  # running game id -> when its achievements were last asked about
@@ -785,7 +787,7 @@ class Backend(QObject):
                 wait = int((self._watch_calls[0] + 3600 - now) * 1000) + 1000
                 QTimer.singleShot(wait, lambda: self._watch_sync(game_id, retries, token))
             return False
-        if self._syncing or self._ach.busy:
+        if self._syncing or self._ach.busy or self._refreshing:  # a refresh and a check write under the same lock
             again()
             return False
         self._watch_calls.append(now)
@@ -907,6 +909,9 @@ class Backend(QObject):
             if not quiet:
                 self.notify("already refreshing")
             return
+        if self._watch_running:  # the check may hold the import lock a refresh needs: the refresh runs when it ends
+            self._refresh_queued = quiet if self._refresh_queued is None else self._refresh_queued and quiet
+            return
         self._refreshing = True
         self.busyChanged.emit()
         self.notify(REFRESHING)
@@ -959,6 +964,7 @@ class Backend(QObject):
                 self._scan_after = True  # the library scan the caller wanted runs when this one ends
             return
         self._syncing = True
+        self._watch_running = announce
         self._ach.set_background(True)
         paths, sources = self._paths, self._sources
 
@@ -974,11 +980,15 @@ class Backend(QObject):
                 conn.close()
 
         def done(result: Any, error: str | None) -> None:
-            self._syncing = False
+            self._syncing = self._watch_running = False
             self._ach.set_background(False)
             self.reload()  # each copy is committed on its own, so even an aborted run may have stored answers
             self._ach.reread()
-            if self._scan_after:  # a library scan was asked for while this ran, whatever became of it
+            queued, self._refresh_queued = self._refresh_queued, None
+            if queued is not None:
+                self._scan_after = False  # the refresh ends with a scan of its own
+                self.startRefresh(queued)
+            elif self._scan_after:  # a library scan was asked for while this ran, whatever became of it
                 self._scan_after = False
                 self._sync_achievements()
             if error is not None:
@@ -994,7 +1004,7 @@ class Backend(QObject):
                 text = f"Achievement unlocked: {names}" if len(result.new) == 1 else f"{len(result.new)} achievements unlocked: {names}"
                 parts.append(text)
                 self.unlocked.emit(text)
-                if announce:
+                if announce or any(n.game_id in self._live for n in result.new):  # a game being played, whichever update found it
                     self.achievementsUnlocked.emit(text)
             parts += [f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())]
             if parts:
