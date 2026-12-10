@@ -1610,6 +1610,8 @@ def test_back_to_game_leaves_the_screen_and_a_held_start_select_brings_it_back_e
         monkeypatch.setattr(backend_mod, "activate_windows", lambda pids: asked.append(set(pids)) or True)
         QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
         assert not window.property("runningScreen")
+        _until(qapp, lambda: asked)
+        qapp.processEvents()
         assert asked == [{game.pid}] and window.visibility() != QWindow.Visibility.Minimized  # the game's window was raised, the launcher stayed
         pad.press("start")
         pad.release("start")  # Start alone is not the combo
@@ -1648,7 +1650,8 @@ def test_back_to_game_gets_out_of_the_way_when_no_window_of_the_game_can_be_rais
         launcher.backend.pollJobs()
         _until(qapp, lambda: window.property("runningScreen"))
         QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
-        assert not window.property("runningScreen") and window.visibility() == QWindow.Visibility.Minimized
+        _until(qapp, lambda: window.visibility() == QWindow.Visibility.Minimized)
+        assert not window.property("runningScreen")
     finally:
         game.kill()
         game.wait()

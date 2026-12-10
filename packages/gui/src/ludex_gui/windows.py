@@ -5,9 +5,11 @@ themselves when they lose the focus, so the launcher asks the window manager ins
 interface (KDE, X11 and Wayland windows), else the EWMH ``_NET_ACTIVE_WINDOW`` request through
 ``wmctrl`` or ``xdotool`` (X11 sessions and XWayland windows). Windows are matched by the game's pids.
 Other compositors have no way to do this; the caller then falls back to getting out of the way.
+KWin cannot say whether its script found a window, so a game that has no window yet counts as raised.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -47,19 +49,20 @@ def _kwin(pids: Collection[int]) -> bool | None:
     with tempfile.TemporaryDirectory(prefix="ludex-kwin-") as directory:
         script = Path(directory, "raise.js")
         script.write_text(_SCRIPT % sorted(int(pid) for pid in pids), encoding="utf-8")
-        _call(scripting, "unloadScript", _NAME)  # one left behind by a crash
-        loaded = _call(scripting, "loadScript", str(script), _NAME)
-        if loaded is None or not loaded.arguments():
+        name = f"{_NAME}-{os.getpid()}"
+        try:
+            loaded = _call(scripting, "loadScript", str(script), name)
+            if loaded is None or not loaded.arguments():
+                return False
+            number = int(loaded.arguments()[0])
+            for path in (f"/Scripting/Script{number}", f"/{number}"):  # KWin 6, KWin 5
+                runner = QDBusInterface("org.kde.KWin", path, "org.kde.kwin.Script", bus)
+                runner.setTimeout(_TIMEOUT_MS)
+                if _call(runner, "run") is not None:
+                    return True
             return False
-        number = int(loaded.arguments()[0])
-        for path in (f"/Scripting/Script{number}", f"/{number}"):  # KWin 6, KWin 5
-            runner = QDBusInterface("org.kde.KWin", path, "org.kde.kwin.Script", bus)
-            runner.setTimeout(_TIMEOUT_MS)
-            if _call(runner, "run") is not None:
-                _call(scripting, "unloadScript", _NAME)
-                return True
-        _call(scripting, "unloadScript", _NAME)
-    return False
+        finally:  # also when the load reply came too late to be read
+            _call(scripting, "unloadScript", name)
 
 
 def _run(argv: list[str]) -> str | None:

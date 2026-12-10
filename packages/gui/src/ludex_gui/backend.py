@@ -108,6 +108,7 @@ class Backend(QObject):
     detailsChanged = Signal()
     activityChanged = Signal()
     nowPlayingChanged = Signal()
+    gameRaised = Signal(bool)  # the answer to focusGame: whether a window of the game was raised
     gameExited = Signal()  # a game that was running has quit: the launcher should take the focus back
     reviewChanged = Signal()
     tabsChanged = Signal()
@@ -698,7 +699,7 @@ class Backend(QObject):
         live = {int(game) for game, what in self._activity.items() if what == "Running"}
         now = time.time()
         self._since = {game: self._since.get(game, now) for game in live}
-        first = min(live, key=self._since.__getitem__, default=None)
+        first = min(live, key=lambda game: (self._since[game], game), default=None)
         if first != self._playing.get("gameId"):
             self._playing = {} if first is None else {"gameId": first, "title": self._title_of(first), "since": int(self._since[first] * 1000)}
             self.nowPlayingChanged.emit()
@@ -750,10 +751,19 @@ class Backend(QObject):
         if job is not None:
             self.openGame(game_id, quiet=True)
 
-    @Slot(int, result=bool)
-    def focusGame(self, game_id: int) -> bool:  # noqa: N802 (Qt)
-        """Bring the window of a running game to the front; False when no window of it could be found or raised."""
-        return activate_windows(game_pids(self._paths, self._sources, self._conn, game_id))
+    @Slot(int)
+    def focusGame(self, game_id: int) -> None:  # noqa: N802 (Qt)
+        """Bring the window of a running game to the front (off the UI thread); ``gameRaised`` says whether one was."""
+        database, paths, sources = self._paths.database, self._paths, self._sources
+
+        def work() -> bool:
+            conn = connect(database)
+            try:
+                return activate_windows(game_pids(paths, sources, conn, game_id))
+            finally:
+                conn.close()
+
+        run_async(work, lambda raised, error: self.gameRaised.emit(bool(raised) and error is None))
 
     @Slot(int)
     def stopGame(self, game_id: int) -> None:

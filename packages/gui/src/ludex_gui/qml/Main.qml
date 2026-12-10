@@ -81,6 +81,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onNowPlayingChanged() { win.showRunning = backend.nowPlaying.gameId !== undefined }
+        function onGameRaised(raised) { if (!raised) win.showMinimized() }
     }
     // The held Start + Select (gamepad.py): bring the launcher back over the running game, on its screen.
     function showRunningGame() {
@@ -94,7 +95,8 @@ ApplicationWindow {
     // Raise the game's own window (windows.py); only when that finds none, get out of its way.
     function backToGame() {
         showRunning = false
-        if (backend.nowPlaying.gameId === undefined || !backend.focusGame(backend.nowPlaying.gameId)) win.showMinimized()
+        if (backend.nowPlaying.gameId === undefined) win.showMinimized()
+        else backend.focusGame(backend.nowPlaying.gameId)
     }
     function playCurrent() {
         if (inPopup(activeFocusItem)) return

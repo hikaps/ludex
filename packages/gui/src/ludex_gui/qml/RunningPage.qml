@@ -9,6 +9,7 @@ Rectangle {
     color: Theme.bg
     signal backToGame()
     property double now: Date.now()
+    property var stopping: ({})  // the game the Stop dialog was opened for
     readonly property var playing: backend.nowPlaying
     readonly property double seconds: Math.max(0, Math.floor((now - (playing.since || now)) / 1000))
 
@@ -19,6 +20,9 @@ Rectangle {
     }
     function focusDefault() { back.forceActiveFocus(Qt.TabFocusReason) }
     onVisibleChanged: if (visible) { now = Date.now(); Qt.callLater(focusDefault) }
+
+    // The game the dialog asks about quit: never let a Yes land on whatever runs next.
+    onPlayingChanged: if (stopConfirm.visible && playing.gameId !== stopping.gameId) stopConfirm.close()
 
     Timer { running: page.visible; interval: 1000; repeat: true; onTriggered: page.now = Date.now() }
 
@@ -41,7 +45,7 @@ Rectangle {
             Layout.topMargin: 24
             spacing: 16
             Btn { id: back; objectName: "backToGame"; primary: true; implicitHeight: 64; implicitWidth: 260; fontSize: 20; text: "Back to game"; onClicked: page.backToGame() }
-            Btn { objectName: "stopGame"; implicitHeight: 64; implicitWidth: 260; fontSize: 20; text: "Stop game"; onClicked: stopConfirm.open() }
+            Btn { objectName: "stopGame"; implicitHeight: 64; implicitWidth: 260; fontSize: 20; text: "Stop game"; onClicked: { page.stopping = page.playing; stopConfirm.open() } }
         }
     }
     Txt {
@@ -62,7 +66,7 @@ Rectangle {
         padding: 20
         background: Rectangle { radius: Theme.radius; color: Theme.surface2; border.width: 1; border.color: Theme.border }
         header: Txt { text: "Stop game"; font.bold: true; font.pixelSize: 18; padding: 20; bottomPadding: 0 }
-        contentItem: Txt { text: "Stop " + (page.playing.title || "the game") + "? Unsaved progress is lost."; wrapMode: Text.Wrap; width: 400; font.pixelSize: 18 }
+        contentItem: Txt { text: "Stop " + (page.stopping.title || "the game") + "? Unsaved progress is lost."; wrapMode: Text.Wrap; width: 400; font.pixelSize: 18 }
         footer: DialogButtonBox {
             padding: 16
             spacing: 8
@@ -71,7 +75,7 @@ Rectangle {
             standardButtons: Dialog.Yes | Dialog.Cancel
         }
         onOpened: standardButton(Dialog.Cancel).forceActiveFocus(Qt.TabFocusReason)
-        onAccepted: backend.stopGame(page.playing.gameId)
+        onAccepted: if (page.stopping.gameId !== undefined) backend.stopGame(page.stopping.gameId)
         onClosed: page.focusDefault()
     }
 }
