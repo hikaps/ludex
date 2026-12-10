@@ -4,6 +4,10 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **plugins:** a provider can contribute `launch_env(config, store_id)`: environment variables (for example `LD_PRELOAD`) for games ludex starts itself. The user's per-game `env` wins over them; invalid or failing results are ignored. It does not apply to games a store client starts.
+
 ### Fixed
 
 - **gui:** with controller support installed the launcher ignored SIGTERM (SDL turned it into a quit event Qt never reads), so stopping it, for example `systemctl stop`, hung until the service manager killed it with SIGABRT and a core dump.
