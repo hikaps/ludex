@@ -198,22 +198,22 @@ def achievements(config: Mapping[str, str], store_id: str, *, client: httpx.Clie
     if not isinstance(stats, dict):
         raise _bad_response()
     entries = stats.get("achievements")
+    error = str(stats.get("error", "")).lower()
     if entries is None:
-        error = str(stats.get("error", "")).lower()
         if "not public" in error:
             raise SourceError("profile_private", "Steam returned no achievements; set Game details to public in your Steam privacy settings")
-        if stats.get("success") is False and "no stats" not in error:
-            raise SourceError("steam_unavailable", "Steam is unavailable")
-        return []  # a game without achievements
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        if "no stats" in error or stats.get("success") is True:
+            return []  # a game without achievements
+        raise SourceError("steam_unavailable", "Steam is unavailable") if stats.get("success") is False else _bad_response()
+    if stats.get("success") is not True or not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise _bad_response()
     found = []
-    for index, entry in enumerate(entries):
+    for entry in entries:
         api_name = _line(entry.get("apiname"))
-        if not api_name:
+        achieved = entry.get("achieved")
+        if not api_name or achieved not in (0, 1) or isinstance(achieved, bool):
             raise _bad_response()
-        unlocked = entry.get("achieved") == 1
-        found.append(Achievement(api_name, _line(entry.get("name")) or api_name, _line(entry.get("description")), _unlocked_at(entry.get("unlocktime")) if unlocked else None))
+        found.append(Achievement(api_name, _line(entry.get("name")) or api_name, _line(entry.get("description")), _unlocked_at(entry.get("unlocktime")) if achieved == 1 else None))
     return found
 
 

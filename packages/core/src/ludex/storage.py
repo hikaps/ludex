@@ -50,11 +50,11 @@ _SCHEMA_V5 = (
     "state TEXT NOT NULL CHECK(state IN ('running','done','failed','stopped','lost')))",
 )
 _SCHEMA_V6 = (
-    "CREATE TABLE achievements (store TEXT NOT NULL, store_id TEXT NOT NULL, ach_id TEXT NOT NULL, "
+    "CREATE TABLE achievements (store TEXT NOT NULL, store_id TEXT NOT NULL, account TEXT NOT NULL, ach_id TEXT NOT NULL, "
     "position INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, hidden INTEGER NOT NULL, "
-    "unlocked_at TEXT, PRIMARY KEY(store, store_id, ach_id))",
-    "CREATE TABLE achievement_sync (store TEXT NOT NULL, store_id TEXT NOT NULL, synced_at TEXT NOT NULL, "
-    "total INTEGER NOT NULL, unlocked INTEGER NOT NULL, error TEXT, PRIMARY KEY(store, store_id))",
+    "unlocked_at TEXT, PRIMARY KEY(store, store_id, account, ach_id))",
+    "CREATE TABLE achievement_sync (store TEXT NOT NULL, store_id TEXT NOT NULL, account TEXT NOT NULL, synced_at TEXT NOT NULL, "
+    "total INTEGER NOT NULL, unlocked INTEGER NOT NULL, error TEXT, PRIMARY KEY(store, store_id, account))",
 )
 
 

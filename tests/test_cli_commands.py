@@ -929,5 +929,9 @@ def test_achievements_sync_then_list_show_and_config(world: World, capsys: pytes
     answers["1"] = [Achievement("a", "First", "Do it", "2026-02-03T04:05:06Z"), Achievement("b", "Second", "", "2026-03-04T00:00:00Z")]
     code, out, _ = run(capsys, "achievements", "Portal", "--sync")
     assert code == 0 and out.splitlines()[-1] == "unlocked: Portal: Second"
+    assert run(capsys, "achievements", "--incomplete")[1].strip() == "every game with achievements is complete"
+    code, _, err = run(capsys, "--json", "achievements", "--sync", "99")
+    assert code != 0 and json.loads(err)["error"]["code"] == "game_not_found"
+    assert run(capsys, "achievements", "Doom")[1].startswith("no achievements  synced ")
     code, _, err = run(capsys, "--json", "achievements", "--force")
     assert code != 0 and json.loads(err)["error"]["code"] == "invalid_arguments"

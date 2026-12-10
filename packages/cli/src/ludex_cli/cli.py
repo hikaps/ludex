@@ -1002,7 +1002,9 @@ def _cmd_achievements(args: argparse.Namespace) -> tuple[object, str]:
     paths = state_paths()
     conn = connect(paths.database)
     try:
-        game_id = resolve_game(conn, args.game) if args.game else None
+        game_id = resolve_game(conn, args.game) if args.game is not None else None
+        if game_id is not None:
+            get_game(conn, game_id)  # a game that does not exist is an error, not an empty run
         if args.sync:
             result = sync_achievements(
                 paths, conn, load_providers()[0], games=None if game_id is None else [game_id], force=args.force or game_id is not None,
@@ -1017,13 +1019,15 @@ def _cmd_achievements(args: argparse.Namespace) -> tuple[object, str]:
         if game_id is None:
             rows = library_achievements(conn, args.sort, args.incomplete)
             lines = [f"{r.game_id}  {r.progress.unlocked}/{r.progress.total}  {r.progress.percent}%  {r.title}" for r in rows]
+            if not rows and args.incomplete and library_achievements(conn):
+                lines = ["every game with achievements is complete"]
             return {"games": [r.as_dict() for r in rows]}, "\n".join(lines) or "no achievements cached; run: ludex achievements --sync"
         found = game_achievements(conn, game_id)
     finally:
         conn.close()
     if found is None:
-        return {"id": game_id, "achievements": None}, f"no achievements cached for this game; run: ludex achievements {args.game} --sync"
-    head = f"{found.progress.unlocked}/{found.progress.total} ({found.progress.percent}%)  synced {found.synced_at}" + (f"  last attempt failed: {found.error}" if found.error else "")
+        return {"id": game_id, "achievements": None}, f"no achievements cached for this game; run: ludex achievements {game_id} --sync"
+    head = (f"{found.progress.unlocked}/{found.progress.total} ({found.progress.percent}%)" if found.items else "no achievements") + f"  synced {found.synced_at}" + (f"  last attempt failed: {found.error}" if found.error else "")
     lines = [head] + [
         f"  {'[x]' if i.unlocked else '[ ]'} {(i.unlocked_at or '')[:10]:10}  {i.name}" + (f": {i.description}" if i.description else "") for i in found.items
     ]

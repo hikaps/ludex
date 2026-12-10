@@ -313,6 +313,10 @@ def test_achievements_refuse_a_bad_config_or_app_before_any_request(config, stor
         (500, {}, "steam_unavailable"),
         (200, ["not", "a", "dict"], "steam_bad_response"),
         (200, {"playerstats": {"achievements": "nope"}}, "steam_bad_response"),
+        (200, {"playerstats": {}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [], "success": False}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [{"apiname": "A", "name": "No state"}], "success": True}}, "steam_bad_response"),
+        (200, {"playerstats": {"achievements": [{"apiname": "A", "achieved": 2}], "success": True}}, "steam_bad_response"),
     ],
 )
 def test_achievement_failures_are_stable_codes_that_never_leak_the_key(status, payload, code):

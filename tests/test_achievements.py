@@ -59,6 +59,14 @@ class Shop:
         return Provider(self.name, "s", (), achievements=self.ask, playtime=playtime)
 
 
+class _Exploding(list):
+    def __iter__(self):
+        raise RuntimeError("boom while reading the answer")
+
+    def __len__(self):
+        return 1
+
+
 def _items(*unlocked: bool | str) -> list[Achievement]:
     return [Achievement(f"a{i}", f"Name {i}", f"About {i}", (STAMP if u is True else u) or None) for i, u in enumerate(unlocked)]
 
@@ -104,6 +112,10 @@ def test_a_resync_reports_exactly_the_items_that_were_locked_and_are_now_unlocke
         ["not an Achievement"],
         [Achievement(f"a{i}", "X") for i in range(1001)],
         "ab",
+        [Achievement("a0", "bad \ud800 text")],  # a lone surrogate cannot be stored
+        [Achievement("a0", "X", unlocked_at="2026-01-02")],  # not a full UTC time
+        [Achievement("a0", "X", unlocked_at="2026-01-02T03:04:05")],  # no Z
+        _Exploding(),
     ],
 )
 def test_a_failed_or_invalid_answer_keeps_the_cached_list(tmp_path, bad):
@@ -111,11 +123,13 @@ def test_a_failed_or_invalid_answer_keeps_the_cached_list(tmp_path, bad):
     shop = Shop()
     shop.answers = {"1": _items(True, False)}
     _sync(paths, conn, shop)
+    before = game_achievements(conn, 1).items
     shop.answers = {"1": bad}
     result = _sync(paths, conn, shop, force=True)
     assert (result.synced, result.failed) == (0, 1)
     found = game_achievements(conn, 1)
-    assert (found.progress.unlocked, found.progress.total) == (1, 2) and found.error is not None
+    assert found.items == before and (found.progress.unlocked, found.progress.total) == (1, 2)
+    assert found.error in {"shop_unavailable", "failed", "invalid"}
     shop.answers = {"1": _items(True, True)}
     assert _sync(paths, conn, shop, force=True).synced == 1 and game_achievements(conn, 1).error is None
 
@@ -232,3 +246,107 @@ def test_a_version_5_database_gains_the_achievement_tables(tmp_path):
     conn = connect(database)
     assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == str(storage.SCHEMA_VERSION)
     assert conn.execute("SELECT COUNT(*) FROM achievements").fetchone()[0] == 0 and achievement_summary(conn) == {}
+
+
+def test_a_bad_answer_never_stops_the_copies_after_it(tmp_path):
+    paths, conn = _library(tmp_path)
+    shop = Shop()
+    shop.answers = {"1": _Exploding(), "2": [Achievement("a", "bad \ud800")], "3": _items(True)}
+    result = _sync(paths, conn, shop)
+    assert (result.synced, result.failed) == (1, 2) and game_achievements(conn, 3).progress.total == 1
+
+
+def test_ids_are_kept_exactly_and_times_are_normalized(tmp_path):
+    paths, conn = _library(tmp_path, games=(("1", "Hades"),))
+    shop = Shop()
+    shop.answers = {"1": [
+        Achievement("A", "Upper", unlocked_at="2026-01-02T03:04:05.500Z"),
+        Achievement(" A", "Spaced", unlocked_at="2026-01-02T03:04:05Z"),
+        Achievement("b", "Locked"),
+    ]}
+    assert _sync(paths, conn, shop).failed == 0
+    found = game_achievements(conn, 1)
+    assert [(i.id, i.unlocked_at) for i in found.items] == [("A", STAMP), (" A", STAMP), ("b", None)]  # both ids kept, fractions dropped
+
+
+def test_a_stop_error_ends_only_that_account_and_does_not_use_up_the_limit(tmp_path):
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    for account, ids in (("private", ("1", "2", "3")), ("fine", ("7",))):
+        add_account(paths, account, "shop", {})
+        import_account(conn, account, [OwnedGame("shop", i, f"Game {i}") for i in ids], store="shop")
+    asked: list[tuple[str, str]] = []
+
+    def ask(config, store_id):
+        asked.append(("", store_id))
+        if store_id in {"1", "2", "3"}:
+            raise SourceError("profile_private", "make it public")
+        return _items(True)
+
+    provider = Provider("shop", "s", (), achievements=ask)
+    result = sync_achievements(paths, conn, {"shop": provider}, limit=1)
+    assert [store_id for _, store_id in asked] == ["1", "7"]  # the blocked account is tried once, the limit goes on to the next
+    assert result.synced == 1 and result.problems == {"shop:private": "make it public"}
+    assert game_achievements(conn, 4).progress.total == 1 and game_achievements(conn, 1) is None
+
+
+def test_two_accounts_owning_one_game_keep_their_own_progress(tmp_path):
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    for account in ("a", "b"):
+        add_account(paths, account, "shop", {"who": account})
+        import_account(conn, account, [OwnedGame("shop", "1", "Hades")], store="shop")
+    answers = {"a": _items(True, False), "b": _items(False, False)}
+    provider = Provider("shop", "s", (), achievements=lambda config, store_id: answers[config["who"]])
+    result = sync_achievements(paths, conn, {"shop": provider})
+    assert result.synced == 2 and result.new == ()
+    assert conn.execute("SELECT COUNT(*) FROM achievement_sync").fetchone()[0] == 2
+    assert achievement_summary(conn)[1].unlocked == 1  # the better account's figure
+    answers["b"] = _items(True, False)
+    again = sync_achievements(paths, conn, {"shop": provider}, force=True)
+    assert [n.name for n in again.new] == ["Name 0"]  # b's own unlock, not a's
+
+
+def test_a_forced_limited_run_still_prefers_played_since_over_never_asked(tmp_path):
+    paths, conn = _library(tmp_path, games=(("1", "Hades"), ("2", "Doom")))
+    shop = Shop()
+    shop.answers = {"1": _items(True), "2": _items(True)}
+    _sync(paths, conn, shop, games=[1])  # game 2 was never asked
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    played = Shop(played={"1": future})
+    played.answers = shop.answers
+    _sync(paths, conn, played, force=True, limit=1)
+    assert played.calls == ["1"]
+
+
+def test_a_stale_response_never_overwrites_a_newer_one(tmp_path):
+    paths, conn = _library(tmp_path, games=(("1", "Hades"),))
+    shop = Shop()
+    shop.answers = {"1": _items(False, False)}
+    _sync(paths, conn, shop)
+    state = {"nested": False}
+    stale = _items(False, False)
+    newer = _items(True, False)
+
+    def ask(config, store_id):
+        if not state["nested"]:
+            state["nested"] = True  # while this (older) answer is in flight, another run stores a newer one
+            shop.answers = {"1": newer}
+            sync_achievements(paths, conn, {"shop": shop.provider}, force=True)
+        return stale
+
+    import time
+
+    time.sleep(1.1)  # synced_at has one-second resolution
+    result = sync_achievements(paths, conn, {"shop": Provider("shop", "s", (), achievements=ask)}, force=True)
+    assert result.synced == 0 and result.new == ()
+    assert game_achievements(conn, 1).progress.unlocked == 1
+
+
+def test_completion_sorts_by_the_exact_ratio_not_the_rounded_percent(tmp_path):
+    paths, conn = _library(tmp_path, games=(("1", "Many"), ("2", "Few")))
+    shop = Shop()
+    shop.answers = {"1": [Achievement(f"a{i}", "X", unlocked_at=STAMP if i < 66 else None) for i in range(100)], "2": _items(True, True, False)}
+    _sync(paths, conn, shop)
+    assert [g.title for g in library_achievements(conn)] == ["Few", "Many"]  # 2/3 beats 66/100 though both show 66%
+    assert [g.title for g in library_achievements(conn, "unlocked")] == ["Many", "Few"]

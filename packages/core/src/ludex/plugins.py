@@ -241,11 +241,11 @@ messages (any other exception is reported as ``tab_failed`` without its text).
 Achievements (optional): ``achievements(config, store_id)`` returns the player's ``Achievement``s for one game of the
 plugin's own store: the whole list, never a part. ``config`` is the owning account's configuration (as ``fetch``); declare
 ``settings`` to also receive the plugin's settings. An ``Achievement`` has a stable per-game ``id`` (it must not change
-when the store reorders or updates the game), a ``name``, a ``description`` (may be empty), ``unlocked_at`` (ISO 8601 UTC
-when unlocked, ``""`` when unlocked at an unknown time, ``None`` when locked) and ``hidden``. An empty sequence means the game has
+when the store reorders or updates the game), a ``name``, a ``description`` (may be empty), ``unlocked_at`` (a UTC time
+like ``2026-01-02T03:04:05Z`` when unlocked, a fraction dropped, ``""`` when unlocked at an unknown time, ``None`` when locked) and ``hidden``. An empty sequence means the game has
 none. The core caches the answer in the database and replaces a game's cached list only with a complete, valid answer, so
 raise ``SourceError`` (fixed, secret-free message) whenever the list could be partial. A list with more than 1000 entries, a
-repeated or blank ``id`` or an invalid field is rejected whole. ``achievements`` may use the network, like ``fetch``: bounded
+repeated or blank ``id`` (kept exactly as given) or an invalid field is rejected whole. Progress is kept per account. ``achievements`` may use the network, like ``fetch``: bounded
 responses, verified TLS, one call per game and no retry loops. A ``SourceError`` whose code ends in ``_rate_limited`` or
 ``_auth_failed``, or is ``invalid_config`` or ``profile_private``, stops the core's run for that account; any other code only
 skips that game this time. The core compares successive answers to report new unlocks, so ``unlocked_at`` must not be
@@ -418,7 +418,7 @@ class Achievement:
     id: str
     name: str
     description: str = ""
-    unlocked_at: str | None = None  # ISO 8601 UTC; "" = unlocked at an unknown time; None = locked
+    unlocked_at: str | None = None  # UTC like 2026-01-02T03:04:05Z; "" = unlocked at an unknown time; None = locked
     hidden: bool = False
 
 

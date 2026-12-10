@@ -60,7 +60,8 @@ ludex dedupe --dry-run         # preview joining games matched to one database e
 Stores whose plugin supports it (Steam, with a Web API key and public game details) report the achievements of the games you own. ludex keeps the answers in its database and never shows a figure it did not get whole.
 
 ```sh
-ludex achievements --sync              # ask for games never asked or played since (25 per run; --limit N, --force for all)
+ludex achievements --sync              # ask for games never asked or played since (at most 25 copies per run; --limit N raises it)
+ludex achievements --sync --force --limit 500   # make every game eligible; the limit still applies
 ludex achievements                     # every game with achievements and its progress, from the cache
 ludex achievements --incomplete --sort unlocked
 ludex achievements "Portal"            # one game: unlocked first with their dates
