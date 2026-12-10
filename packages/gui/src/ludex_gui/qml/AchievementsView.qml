@@ -15,8 +15,9 @@ ColumnLayout {
         Rectangle {
             visible: view.model.progress !== ""
             Layout.fillWidth: true
+            Layout.preferredWidth: 300
             Layout.maximumWidth: 360
-            height: 8
+            Layout.preferredHeight: 8
             radius: 4
             color: Theme.surface2
             Rectangle { width: parent.width * view.model.percent / 100; height: parent.height; radius: 4; color: Theme.accent }

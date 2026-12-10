@@ -36,7 +36,9 @@ class AchievementsController(QObject):
         self._items: list[dict[str, Any]] = []
         self._unlocked = self._total = 0
         self._synced = ""
-        self._error = ""
+        self._error = ""  # why the last Refresh here failed
+        self._cached_error = ""  # why the last try of any kind failed, from the database
+        self._background = False  # the startup update is running: its writes would race a refresh
         self._busy = False
         self._generation = 0  # bumps when the page moves to another game: an older refresh no longer shows
 
@@ -49,10 +51,12 @@ class AchievementsController(QObject):
         return self._unlocked * 100 // self._total if self._total else 0
 
     def _get_text(self) -> str:
-        if self._busy:
+        if self._busy or self._background:
             return "Asking the store…"
         if self._error:
             return self._error
+        if self._cached_error:
+            return f"The last try failed ({self._cached_error}); showing what was fetched before."
         if not self._synced:
             return "Not fetched yet. Press Refresh to ask the store."
         if not self._items:
@@ -66,10 +70,10 @@ class AchievementsController(QObject):
     progress = Property(str, _get_progress, notify=changed)
     percent = Property(int, _get_percent, notify=changed)
     items = Property("QVariantList", lambda self: self._items, notify=changed)
-    busy = Property(bool, lambda self: self._busy, notify=changed)
+    busy = Property(bool, lambda self: self._busy or self._background, notify=changed)
     text = Property(str, _get_text, notify=changed)
     status = Property(str, _get_status, notify=changed)
-    error = Property(bool, lambda self: bool(self._error), notify=changed)
+    error = Property(bool, lambda self: bool(self._error or self._cached_error), notify=changed)
 
     # --- loading --------------------------------------------------------------------------------------------
 
@@ -90,7 +94,11 @@ class AchievementsController(QObject):
         else:
             self._items = [{"name": i.name, "description": i.description, "unlocked": i.unlocked, "when": _when(i.unlocked_at), "hidden": i.hidden} for i in found.items]
             self._unlocked, self._total, self._synced = found.progress.unlocked, found.progress.total, found.synced_at
-            self._error = f"The last try failed ({found.error}); showing what was fetched before." if found.error and not self._busy and not self._error else self._error
+        self._cached_error = found.error or "" if found is not None else ""
+        self.changed.emit()
+
+    def set_background(self, on: bool) -> None:
+        self._background = on
         self.changed.emit()
 
     def reread(self) -> None:
@@ -103,7 +111,7 @@ class AchievementsController(QObject):
     @Slot()
     def refresh(self) -> None:
         """Ask the stores about this game now (the user clicked for it)."""
-        if self._busy or self._game_id < 0:
+        if self._busy or self._background or self._game_id < 0:
             return
         self._busy, self._error = True, ""
         self.changed.emit()
@@ -131,7 +139,9 @@ class AchievementsController(QObject):
             self._error = plain(next(iter(result.problems.values())))
         elif result.failed:
             self._error = "The store did not answer; try again later."
-        for unlock in getattr(result, "new", ()):
-            self.notice.emit(f"Achievement unlocked: {unlock.name}", False)
+        new = getattr(result, "new", ())
+        if new:
+            names = ", ".join(u.name for u in new[:3])
+            self.notice.emit(f"{len(new)} achievement{'s' if len(new) > 1 else ''} unlocked: {names}" + ("…" if len(new) > 3 else ""), False)
         self._read()
         self.updated.emit()

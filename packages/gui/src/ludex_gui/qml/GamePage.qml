@@ -10,12 +10,16 @@ Item {
     readonly property bool running: (game.running || "") !== ""
     readonly property var tabs: backend.gameTabs
     property int openTab: -1   // -1 is the game itself, n is the nth plugin tab
-    readonly property bool achievementsOpen: openTab === tabs.length   // the core's own tab comes after the plugins'
-    readonly property bool tabOpen: openTab >= 0 && openTab <= tabs.length
+    property bool achievementsOpen: false   // the core's own page, apart from the plugins' tabs
+    readonly property bool tabOpen: (openTab >= 0 && openTab < tabs.length) || achievementsOpen
+    readonly property int gameId: game.gameId === undefined ? -1 : game.gameId
+    onGameIdChanged: achievementsOpen = false
     onTabsChanged: openTab = -1
     onOpenTabChanged: if (openTab >= 0) Qt.callLater(() => backButton.forceActiveFocus(Qt.TabFocusReason))
+    onAchievementsOpenChanged: if (achievementsOpen) Qt.callLater(() => backButton.forceActiveFocus(Qt.TabFocusReason))
     function closeTab() {
         openTab = -1
+        achievementsOpen = false
         Qt.callLater(focusDefault)
     }
     signal back()
@@ -203,7 +207,7 @@ Item {
                         objectName: "achievementsButton"
                         visible: backend.achievements.available
                         text: backend.achievements.progress !== "" ? "Achievements  " + backend.achievements.progress : "Achievements"
-                        onClicked: page.openTab = page.tabs.length
+                        onClicked: page.achievementsOpen = true
                     }
                 }
                 Txt {

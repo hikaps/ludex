@@ -102,7 +102,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: backend.stores.length > 1 || backend.genres.length > 0 || backend.missingDetails > 0 || backend.review.length > 0 || backend.achievementGames > 0
+            visible: backend.stores.length > 1 || backend.genres.length > 0 || backend.missingDetails > 0 || backend.review.length > 0 || backend.achievementGames > 0 || page.incomplete
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
@@ -125,7 +125,7 @@ Item {
             }
             Chip {
                 objectName: "incompleteChip"
-                visible: backend.achievementGames > 0
+                visible: backend.achievementGames > 0 || page.incomplete
                 text: "Incomplete achievements"
                 checked: page.incomplete
                 onClicked: page.incomplete = !page.incomplete

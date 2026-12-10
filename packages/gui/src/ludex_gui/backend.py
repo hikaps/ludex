@@ -274,6 +274,11 @@ class Backend(QObject):
     nowPlaying = Property("QVariantMap", _get_playing, notify=nowPlayingChanged)  # {gameId, title, since (ms since the epoch)} of the game running longest, or empty
     logo = Property(str, lambda self: QUrl.fromLocalFile(str(resources.files("ludex_gui") / "assets" / "ludex.svg")).toString(), constant=True)
     views = Property("QVariantList", _get_views, constant=True)
+    def _get_playing_achievements(self) -> str:
+        known = self._progress.get(self._playing.get("gameId", -1))
+        return f"{known.unlocked}/{known.total}" if known else ""
+
+    nowPlayingAchievements = Property(str, _get_playing_achievements, notify=libraryChanged)  # separate from nowPlaying: a change there reopens the Now playing screen
     achievementGames = Property(int, lambda self: len(self._progress), notify=libraryChanged)  # games with achievements cached
     gameTabs = Property("QVariantList", _get_tabs, notify=tabsChanged)
     achievements = Property(QObject, lambda self: self._ach, constant=True)
@@ -719,8 +724,7 @@ class Backend(QObject):
         self._since = {game: self._since.get(game, now) for game in live}
         first = min(live, key=lambda game: (self._since[game], game), default=None)
         if first != self._playing.get("gameId"):
-            known = self._progress.get(first) if first is not None else None
-            self._playing = {} if first is None else {"gameId": first, "title": self._title_of(first), "since": int(self._since[first] * 1000), "achievements": f"{known.unlocked}/{known.total}" if known else ""}
+            self._playing = {} if first is None else {"gameId": first, "title": self._title_of(first), "since": int(self._since[first] * 1000)}
             self.nowPlayingChanged.emit()
 
     def _handoff_expired(self, game_id: int, launch: int) -> None:
@@ -880,6 +884,7 @@ class Backend(QObject):
         if self._syncing or not get_achievement_sync(self._conn):
             return
         self._syncing = True
+        self._ach.set_background(True)
         self._sync_stop.clear()
         paths, sources = self._paths, self._sources
 
@@ -896,19 +901,21 @@ class Backend(QObject):
 
         def done(result: Any, error: str | None) -> None:
             self._syncing = False
+            self._ach.set_background(False)
+            self.reload()  # each copy is committed on its own, so even an aborted run may have stored answers
+            self._ach.reread()
             if error is not None:
                 self.notify(f"achievements: {error}", True)
                 return
             if result is None:
                 return
-            if result.synced or result.new:
-                self.reload()
-                self._ach.reread()
-            if result.problems:
-                self.notify("achievements: " + "; ".join(f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())), True)
-            elif result.new:
+            parts = []
+            if result.new:
                 names = ", ".join(f"{n.title}: {n.name}" for n in result.new[:3])
-                self.notify(f"{len(result.new)} new achievements: {names}" + ("…" if len(result.new) > 3 else ""))
+                parts.append(f"{len(result.new)} new achievements: {names}" + ("…" if len(result.new) > 3 else ""))
+            parts += [f"{ref}: {reason}" for ref, reason in sorted(result.problems.items())]
+            if parts:
+                self.notify("achievements: " + "; ".join(parts) if result.problems else parts[0], bool(result.problems))
 
         run_async(work, done)
 

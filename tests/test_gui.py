@@ -1743,3 +1743,19 @@ def test_the_settings_page_offers_the_startup_update_switch(qapp, tmp_path):
     assert get_achievement_sync(conn) is False
     conn.close()
     launcher.backend.closeDown()
+
+
+def test_now_playing_progress_follows_the_cache_and_a_running_update_blocks_refresh(qapp, tmp_path):
+    paths, calls, shop = _achievement_world(tmp_path)
+    launcher = _launcher(paths, {"shop": shop})
+    backend = launcher.backend
+    backend._playing = {"gameId": 1, "title": "Alpha", "since": 0}
+    assert backend.nowPlayingAchievements == ""
+    backend.autoRefresh()
+    _until(qapp, lambda: not backend._syncing and len(calls) == 3)
+    assert backend.nowPlayingAchievements == "1/2"  # a game already running when the update finished
+    backend.openGame(1, quiet=True)
+    backend._ach.set_background(True)
+    backend.achievements.refresh()
+    assert backend.achievements.busy is True and calls == ["1", "2", "3"]  # no second ask while the update runs
+    backend.closeDown()
