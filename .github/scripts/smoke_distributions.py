@@ -222,7 +222,7 @@ def check_stable(dist: Path) -> None:
                     run([sys.executable, "-m", "uv", "tool", "install", "--force", "--reinstall", "--python", sys.executable, source], env=env)
                     tool_python = Path(scratch.env["UV_TOOL_DIR"]) / "ludex-games" / "bin" / "python"
                 else:
-                    run([sys.executable, "-m", "pipx", "install", "--force", f"--pip-args=--find-links={dist}", "--python", sys.executable, source], env=env)
+                    run([sys.executable, "-m", "pipx", "install", "--force", f"--pip-args=--find-links={dist}", source], env=env)  # pipx runs under sys.executable, its default Python; newer pipx rejects --python with --force
                     tool_python = Path(scratch.env["PIPX_HOME"]) / "venvs" / "ludex-games" / "bin" / "python"
                 binary = bin_dir / "ludex"
                 check([p.name for p in bin_dir.iterdir()] == ["ludex"], f"{tool} {label}: unexpected commands {[p.name for p in bin_dir.iterdir()]}")
@@ -305,7 +305,7 @@ def check_beta(dist: Path, repository: str) -> None:
             for step, install in enumerate(installs):
                 say(f"{tool} {'fresh install' if step == 0 else 'force reinstall'}")
                 with_gui = ["--with", f"{base}/ludex-gui.tar.gz"] if tool == "uv" else []
-                run([*module, *install, "--python", sys.executable, *with_gui, url], env=env)
+                run([*module, *install, *(["--python", sys.executable] if tool == "uv" else []), *with_gui, url], env=env)  # pipx runs under sys.executable already; newer pipx rejects --python with --force
                 binary = bin_dir / "ludex"
                 check([p.name for p in bin_dir.iterdir()] == ["ludex"], f"{tool}: unexpected commands")
                 check(run([binary, "--version"], env=env).stdout.strip() == expected, f"{tool} version")
