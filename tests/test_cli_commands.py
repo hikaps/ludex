@@ -699,6 +699,27 @@ def test_launch_starts_a_command_game_as_a_job_that_status_and_stop_report(world
     assert "stopped" in run(capsys, "launch", "--status")[1]
 
 
+def test_launch_stop_ends_a_game_its_store_client_runs(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+
+    game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        store = Provider(
+            "club", "Club", (), lambda config: FetchResult([OwnedGame("club", "g", "Gem")], False, "club"),
+            launch_url=lambda store_id: "club://run", running=lambda config: ["g"], running_pids=lambda config: {"g": [game.pid]},
+        )
+        monkeypatch.setattr("ludex_cli.cli.load_providers", lambda: ({"club": store}, {}))
+        assert run(capsys, "account", "add", "club", "main")[0] == 0
+        assert run(capsys, "import", "--all")[0] == 0
+        code, out, err = run(capsys, "--json", "launch", "Gem", "--stop")
+        assert code == 0 and json.loads(out)["data"]["stopped"] == [game.pid], err
+        assert game.wait(timeout=15) == -15
+    finally:
+        game.kill()
+        game.wait()
+
+
 def test_show_and_ls_sort_report_play_time_from_the_store_record(world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     from ludex.plugins import PlayRecord
 

@@ -29,7 +29,7 @@ import vdf
 
 from .. import __version__
 from ..plugins import MAX_COVER_BYTES, ConfigField, FetchResult, GameContext, GameLocation, GameTab, Metadata, OwnedGame, PlayRecord, Provider, SearchHit, SourceError, TabPage, TabRequest, ViewDetail, ViewRow, ViewTable
-from .procs import command_lines
+from .procs import processes
 from .steam_cache import cached_games
 
 DEFAULT_BASE_URL = "https://api.steampowered.com"
@@ -515,13 +515,20 @@ def fetch(config: Mapping[str, str]) -> FetchResult:
     return FetchResult(_local(_steam_dir(config)), False, "local")
 
 
-def running(config: Mapping[str, str]) -> set[str]:
-    """The app ids Steam is running: every game runs under ``reaper SteamLaunch AppId=<id> -- ...``."""
-    found: set[str] = set()
-    for argv in command_lines():
+def running_pids(config: Mapping[str, str]) -> dict[str, list[int]]:
+    """The app ids Steam is running, each with the pids of its launcher: every game runs under ``reaper SteamLaunch AppId=<id> -- ...``."""
+    found: dict[str, list[int]] = {}
+    for pid, argv in processes():
         if "SteamLaunch" in argv:
-            found.update(arg[6:] for arg in argv if arg.startswith("AppId=") and arg[6:].isdigit())
+            for arg in argv:
+                if arg.startswith("AppId=") and arg[6:].isdigit():
+                    found.setdefault(arg[6:], []).append(pid)
     return found
+
+
+def running(config: Mapping[str, str]) -> set[str]:
+    """The app ids Steam is running."""
+    return set(running_pids(config))
 
 
 def game_location(config: Mapping[str, str], store_id: str) -> GameLocation:
@@ -564,6 +571,7 @@ PLUGIN = Provider(
     installed=installed,
     playtime=playtime,
     running=running,
+    running_pids=running_pids,
     search=search,
     metadata=metadata,
     cover=cover,

@@ -34,7 +34,7 @@ from ludex.metadata import (
 )
 from ludex.paths import StatePaths
 from ludex.playtime import Played, describe_played, epoch
-from ludex.running import running_games
+from ludex.running import running_games, stop_running_game
 from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
@@ -739,6 +739,22 @@ class Backend(QObject):
         running = list_jobs(self._conn, None, game_id, running=True, limit=1)
         if running:
             self.stopJob(running[0].id)
+            return
+        database, paths, sources = self._paths.database, self._paths, self._sources
+
+        def work() -> str:
+            conn = connect(database)  # stopping waits for the processes
+            try:
+                stop_running_game(paths, sources, conn, game_id)
+                return conn.execute("SELECT title FROM games WHERE id = ?", (game_id,)).fetchone()["title"]
+            finally:
+                conn.close()
+
+        def done(title: Any, error: str | None) -> None:
+            self.notify(error if error else f"stopped {title}", error is not None)
+            self.pollJobs()
+
+        run_async(work, done)
 
     @Slot(int)
     def stopJob(self, job_id: int) -> None:
