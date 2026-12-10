@@ -138,6 +138,16 @@ seconds while a launcher is open: keep it cheap, local and free of network. Rais
 it cannot be determined; the core then shows nothing running for that store. Games the core started
 itself are ``play`` jobs and do not need it.
 
+Launch environment (optional): ``launch_env(config, store_id)`` returns environment variables (for example
+``LD_PRELOAD``) for a game the core starts itself: through ``launch_command`` or a configured executable or
+runner (a ``play`` job). The user's per-game ``env`` (``ludex game set``) wins over these, and the core's own
+``WINEPREFIX``/``PROTONPATH`` win over both. It does not apply to games a store client starts from a
+``launch_url``, and a container such as umu's may filter variables. At most 32 variables: names
+``[A-Za-z_][A-Za-z0-9_]*``, string values of at most 4096 characters without NUL. A function that raises or
+returns anything else (not a mapping, or values the process cannot encode) is ignored for that launch. The core does not log
+the values, but a game's captured output (the job log) may show them, for example a loader error naming ``LD_PRELOAD``. It declares ``settings`` as
+``search`` does. It is not a capability of its own.
+
 Actions (optional): ``actions(store, store_id)`` returns the ``GameAction``s the plugin offers for one owned
 copy of a game, whichever plugin owns the copy (a split-screen launcher offers one for Steam and Heroic
 games). A ``GameAction`` has an ``id`` (lowercase, ``[a-z][a-z0-9-]*``, unique within the plugin), a
@@ -444,6 +454,7 @@ class Provider:
     cover_by_title: Callable[..., bytes | None] | None = None
     game_location: Callable[[Mapping[str, str], str], GameLocation] | None = None
     game_tabs: Callable[..., Sequence[GameTab]] | None = None
+    launch_env: Callable[..., Mapping[str, str]] | None = None
 
     @property
     def capabilities(self) -> tuple[str, ...]:
