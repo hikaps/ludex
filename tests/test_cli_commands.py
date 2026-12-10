@@ -933,5 +933,9 @@ def test_achievements_sync_then_list_show_and_config(world: World, capsys: pytes
     code, _, err = run(capsys, "--json", "achievements", "--sync", "99")
     assert code != 0 and json.loads(err)["error"]["code"] == "game_not_found"
     assert run(capsys, "achievements", "Doom")[1].startswith("no achievements  synced ")
+    assert "achievement_sync: yes" in run(capsys, "config")[1]
+    assert run(capsys, "config", "achievement_sync", "no")[0] == 0
+    assert json.loads(run(capsys, "--json", "config")[1])["data"]["achievement_sync"] is False
+    assert run(capsys, "config", "achievement_sync", "--reset")[0] == 0
     code, _, err = run(capsys, "--json", "achievements", "--force")
     assert code != 0 and json.loads(err)["error"]["code"] == "invalid_arguments"

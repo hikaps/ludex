@@ -15,7 +15,7 @@ from typing import Any
 
 from ludex import __version__
 from ludex.account_setup import create_account, delete_account
-from ludex.achievements import DEFAULT_LIMIT, SORTS, game_achievements, library_achievements, sync_achievements
+from ludex.achievements import DEFAULT_LIMIT, SORTS, game_achievements, get_achievement_sync, library_achievements, set_achievement_sync, sync_achievements
 from ludex.accounts import get_account, list_accounts, update_account
 from ludex.provider_settings import describe, field_for, set_value
 from ludex.errors import LudexError
@@ -780,7 +780,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
     default_downloads = default_download_dir()
     sources, _ = load_providers()
     key = args.key
-    core = {"prefix_dir", "download_dir", "auto_details", "auto_match", "auto_refresh", *SWITCHES}
+    core = {"prefix_dir", "download_dir", "auto_details", "auto_match", "auto_refresh", "achievement_sync", *SWITCHES}
     changing = bool(args.value or args.reset or args.secret)
     if changing and not key:
         raise LudexError("invalid_setting", "name the setting to change")
@@ -801,7 +801,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
             raise LudexError("invalid_setting", f"{key} is not a secret setting")
         if args.reset and key in SWITCHES:
             raise LudexError("invalid_setting", f"{key} has no default to reset to; set yes or no")
-        if args.value and (key in SWITCHES or key in {"auto_details", "auto_match", "auto_refresh"}) and args.value.lower() not in _YES_NO:
+        if args.value and (key in SWITCHES or key in {"auto_details", "auto_match", "auto_refresh", "achievement_sync"}) and args.value.lower() not in _YES_NO:
             raise LudexError("invalid_setting", f"{key} takes yes or no")
     with writer_lock(paths.import_lock):
         conn = connect(paths.database)
@@ -812,6 +812,8 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
                 set_download_dir(conn, None if args.reset else args.value)
             elif changing and key == "auto_refresh":
                 set_auto_refresh(conn, None if args.reset else _YES_NO[args.value.lower()])
+            elif changing and key == "achievement_sync":
+                set_achievement_sync(conn, None if args.reset else _YES_NO[args.value.lower()])
             elif changing and key == "auto_details":
                 set_auto_details(conn, None if args.reset else _YES_NO[args.value.lower()])
             elif changing and key == "auto_match":
@@ -823,6 +825,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
             auto = get_auto_details(conn)
             refresh = get_auto_refresh(conn)
             match = get_auto_match(conn)
+            achievement_sync = get_achievement_sync(conn)
         finally:
             conn.close()
     plugin_values = {name: describe(paths, plugin) for name, plugin in sorted(sources.items()) if plugin.settings}
@@ -832,6 +835,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
         "auto_details": auto,
         "auto_refresh": refresh,
         "auto_match": match,
+        "achievement_sync": achievement_sync,
         **{k: get_switch(paths, k) for k in sorted(SWITCHES)},
         "plugins": plugin_values,
     }
@@ -839,7 +843,7 @@ def _cmd_config(args: argparse.Namespace) -> tuple[object, str]:
         "prefix_dir": f"prefix_dir: {folder}" + (" (default)" if folder == default else ""),
         "download_dir": f"download_dir: {downloads}" + (" (default)" if downloads == default_downloads else ""),
     }
-    shown.update({k: f"{k}: {'yes' if data[k] else 'no'}" for k in ("auto_details", "auto_match", "auto_refresh", *sorted(SWITCHES))})
+    shown.update({k: f"{k}: {'yes' if data[k] else 'no'}" for k in ("auto_details", "auto_match", "auto_refresh", "achievement_sync", *sorted(SWITCHES))})
     for name, values in plugin_values.items():
         shown.update({f"{name}.{k}": f"{name}.{k}: {v if v is not None else '(not set)'}" for k, v in values.items()})
     return data, "\n".join(shown.values() if key is None else [shown[key]])

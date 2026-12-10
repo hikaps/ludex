@@ -40,6 +40,7 @@ Rectangle {
             elide: Text.ElideRight
         }
         Txt { objectName: "runningElapsed"; Layout.alignment: Qt.AlignHCenter; text: page.elapsed(page.seconds); font.pixelSize: 28; color: Theme.muted }
+        Txt { objectName: "runningAchievements"; visible: (page.playing.achievements || "") !== ""; Layout.alignment: Qt.AlignHCenter; text: "Achievements  " + (page.playing.achievements || ""); font.pixelSize: 20; color: Theme.muted }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 24
