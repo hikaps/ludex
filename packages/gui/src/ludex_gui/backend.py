@@ -35,7 +35,7 @@ from ludex.metadata import (
 )
 from ludex.paths import StatePaths
 from ludex.playtime import Played, describe_played, epoch
-from ludex.running import running_games, stop_running_game
+from ludex.running import game_pids, running_games, stop_running_game
 from ludex.game_tabs import list_game_tabs
 from ludex.plugin_views import list_views
 from ludex.plugins import Provider
@@ -46,6 +46,7 @@ from ludex.storage import connect, writer_lock
 from .settings import SettingsController
 from .tabs import TabController
 from .views import ViewController, plain
+from .windows import activate_windows
 from .work import run_async
 
 PAGE = 500  # the core's page size
@@ -748,6 +749,11 @@ class Backend(QObject):
         self._show_activity()
         if job is not None:
             self.openGame(game_id, quiet=True)
+
+    @Slot(int, result=bool)
+    def focusGame(self, game_id: int) -> bool:  # noqa: N802 (Qt)
+        """Bring the window of a running game to the front; False when no window of it could be found or raised."""
+        return activate_windows(game_pids(self._paths, self._sources, self._conn, game_id))
 
     @Slot(int)
     def stopGame(self, game_id: int) -> None:

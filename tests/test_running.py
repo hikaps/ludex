@@ -14,7 +14,7 @@ from ludex.paths import state_paths
 from ludex.plugins import OwnedGame, Provider, SourceError
 from ludex import running as running_mod
 from ludex.errors import LudexError
-from ludex.running import running_games, stop_running_game
+from ludex.running import game_pids, running_games, stop_running_game
 from ludex.sources import heroic, steam
 from ludex.storage import connect
 
@@ -157,3 +157,12 @@ def test_a_provider_that_fails_or_cannot_name_pids_stops_nothing(stoppable):
         with pytest.raises(LudexError) as info:
             stop_running_game(paths, {"store": provider}, conn, 1)
         assert info.value.code == "not_running"
+
+
+def test_game_pids_are_the_named_processes_and_those_below_them_and_nothing_for_other_games(stoppable):
+    paths, conn, providers, pids, spawn = stoppable
+    parent = spawn("import subprocess, sys\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\nprint(child.pid, flush=True)\nimport time\ntime.sleep(60)")
+    pids["1"] = [parent.pid]
+    assert game_pids(paths, providers, conn, 1) == {parent.pid, int(parent.first)}
+    assert game_pids(paths, providers, conn, 2) == set()
+    assert game_pids(paths, providers, conn, 99) == set()  # not a game of the library

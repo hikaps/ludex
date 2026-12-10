@@ -16,7 +16,7 @@ from collections.abc import Mapping
 
 from .accounts import get_account, list_accounts
 from .errors import LudexError
-from .jobs import _token
+from .jobs import _token, list_jobs
 from .paths import StatePaths
 from .plugins import Provider
 
@@ -70,11 +70,8 @@ def _wait_gone(procs: dict[int, str], seconds: float) -> dict[int, str]:
     return left
 
 
-def stop_running_game(paths: StatePaths, providers: Mapping[str, Provider], conn: sqlite3.Connection, game_id: int) -> list[int]:
-    """End a game its store's client runs: SIGTERM to the processes the provider's ``running_pids`` names and
-    those below them, SIGKILL after 10 seconds. A pid is only signalled while it is still the process it was
-    read as. Returns the pids it signalled; ``not_running`` when no provider names one, ``stop_failed`` when a
-    process cannot be signalled or survives SIGKILL."""
+def _client_roots(paths: StatePaths, providers: Mapping[str, Provider], conn: sqlite3.Connection, game_id: int) -> set[int]:
+    """The pids the providers' ``running_pids`` name for the game's owned copies."""
     wanted = {(row["store"], row["store_id"]) for row in conn.execute("SELECT store, store_id FROM ownership WHERE game_id = ? AND removed = 0", (game_id,))}
     if not wanted:
         raise LudexError("game_not_found", f"no game {game_id}")
@@ -90,6 +87,26 @@ def stop_running_game(paths: StatePaths, providers: Mapping[str, Provider], conn
                     roots.update(pid for pid in pids if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 and pid != os.getpid())
         except Exception:  # a client that cannot be read names nothing
             continue
+    return roots
+
+
+def game_pids(paths: StatePaths, providers: Mapping[str, Provider], conn: sqlite3.Connection, game_id: int) -> set[int]:
+    """Every process of a running game: the pids its store's client names and ludex's own running play job,
+    with everything below them. Empty when nothing is known to run it."""
+    try:
+        roots = _client_roots(paths, providers, conn, game_id)
+    except LudexError:
+        roots = set()
+    roots.update(job.pid for job in list_jobs(conn, "play", game_id, running=True) if job.pid > 1 and job.pid != os.getpid())
+    return _descendants(roots) if roots else set()
+
+
+def stop_running_game(paths: StatePaths, providers: Mapping[str, Provider], conn: sqlite3.Connection, game_id: int) -> list[int]:
+    """End a game its store's client runs: SIGTERM to the processes the provider's ``running_pids`` names and
+    those below them, SIGKILL after 10 seconds. A pid is only signalled while it is still the process it was
+    read as. Returns the pids it signalled; ``not_running`` when no provider names one, ``stop_failed`` when a
+    process cannot be signalled or survives SIGKILL."""
+    roots = _client_roots(paths, providers, conn, game_id)
     procs = {pid: token for pid in _descendants(roots) if (token := _token(pid)) is not None}
     if not procs:
         raise LudexError("not_running", "no process of that game's store client is running it")

@@ -91,9 +91,10 @@ ApplicationWindow {
         win.raise()
         win.requestActivate()
     }
+    // Raise the game's own window (windows.py); only when that finds none, get out of its way.
     function backToGame() {
         showRunning = false
-        win.showMinimized()
+        if (backend.nowPlaying.gameId === undefined || !backend.focusGame(backend.nowPlaying.gameId)) win.showMinimized()
     }
     function playCurrent() {
         if (inPopup(activeFocusItem)) return

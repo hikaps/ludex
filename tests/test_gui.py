@@ -1598,14 +1598,19 @@ def test_console_mode_shows_the_running_game_screen_and_stop_game_confirms_then_
 
 
 def test_back_to_game_leaves_the_screen_and_a_held_start_select_brings_it_back_even_without_focus(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
     monkeypatch.setattr(gamepad_mod, "COMBO_HOLD_MS", 50)
     launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, focused=False)  # the game has the focus
     try:
         pad = gamepad_mod.Gamepad(window, _FakeSource())
         launcher.backend.pollJobs()
         _until(qapp, lambda: window.property("runningScreen"))
+        asked: list[set[int]] = []
+        monkeypatch.setattr(backend_mod, "activate_windows", lambda pids: asked.append(set(pids)) or True)
         QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
         assert not window.property("runningScreen")
+        assert asked == [{game.pid}] and window.visibility() != QWindow.Visibility.Minimized  # the game's window was raised, the launcher stayed
         pad.press("start")
         pad.release("start")  # Start alone is not the combo
         pad.press("back")
@@ -1628,6 +1633,22 @@ def test_desktop_mode_has_no_running_game_screen(qapp, tmp_path, monkeypatch):
         launcher.backend.pollJobs()
         qapp.processEvents()
         assert launcher.backend.nowPlaying["title"] == "Doom" and not window.property("runningScreen")
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_back_to_game_gets_out_of_the_way_when_no_window_of_the_game_can_be_raised(qapp, tmp_path, monkeypatch):
+    from ludex_gui import backend as backend_mod
+
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, focused=False)
+    try:
+        monkeypatch.setattr(backend_mod, "activate_windows", lambda pids: False)
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: window.property("runningScreen"))
+        QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
+        assert not window.property("runningScreen") and window.visibility() == QWindow.Visibility.Minimized
     finally:
         game.kill()
         game.wait()
