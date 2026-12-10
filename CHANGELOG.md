@@ -4,6 +4,8 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-10
+
 ### Added
 
 - **gui:** unlock notices while you play. A game the launcher sees running is asked about its achievements every 5 minutes, and once 30 seconds after it quits (at most 12 checks an hour, one store request each, for the copy being played; a check held up by the hourly limit waits for a free slot). A new unlock shows in the status bar (on the Now playing screen in console mode) and, when the launcher is behind the game and the desktop has a tray, as a desktop message. The first check of a game never announces. The `achievement_sync` setting now covers this too.
