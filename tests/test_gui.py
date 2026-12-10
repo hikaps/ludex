@@ -552,6 +552,30 @@ def test_without_the_gamepad_extra_there_is_no_source(monkeypatch):
     assert gamepad_mod.open_sdl_source() is None
 
 
+def test_opening_the_sdl_source_leaves_sigterm_to_the_process(monkeypatch):
+    calls: list[tuple[str, bytes | None]] = []
+
+    class _Sdl:
+        SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS = "background"
+        SDL_HINT_NO_SIGNAL_HANDLERS = "no-signals"
+        SDL_INIT_GAMECONTROLLER = 1
+
+        def SDL_SetHint(self, name, value):
+            calls.append((name, value))
+
+        def SDL_Init(self, flags):
+            calls.append(("init", None))
+            return 0
+
+        def SDL_Event(self):
+            return object()
+
+    monkeypatch.setitem(sys.modules, "sdl2", _Sdl())
+    assert gamepad_mod.open_sdl_source() is not None
+    assert ("no-signals", b"1") in calls
+    assert calls.index(("no-signals", b"1")) < calls.index(("init", None))
+
+
 def test_return_opens_a_combo_and_the_list_stays_open_after_the_key_is_released(qapp, tmp_path, monkeypatch):
     launcher, window, pad = _padded(qapp, tmp_path, monkeypatch)
     box = window.findChild(QObject, "sortBox")
