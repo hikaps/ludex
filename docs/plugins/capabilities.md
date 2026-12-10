@@ -57,6 +57,7 @@ Searches the store's catalog (any game, owned or not): `SearchHit(store, store_i
 
 - `playtime(config) -> Mapping[str, PlayRecord]`: `PlayRecord(minutes, last_played)` per store id (ISO 8601 UTC string or `None`) from what the store's own client recorded on this machine. Read live, no network. A provider that declares it is trusted, so the core does not add the sessions it timed itself.
 - `running(config) -> Iterable[str]`: store ids of games the store's client has running now (for example by looking at processes). Read about every two seconds while a launcher is open: keep it cheap, local and free of network. Games the core started itself are `play` jobs and do not need it.
+- `running_pids(config) -> Mapping[str, Sequence[int]]`: for each store id the client has running, the pids of that game's own processes (not the client's). With it the core can stop the game (`ludex launch --stop`, the launcher's Stop): SIGTERM to those pids and their descendants, SIGKILL after 10 seconds, only while a pid is still the process it was read as. Read live, only when the user stops a game; local, no network, `SourceError` when unknown. Plugins never signal anything. Not a capability of its own.
 
 ## Actions: `actions(store, store_id) -> Sequence[GameAction]`
 

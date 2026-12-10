@@ -10,7 +10,7 @@ ludex launch --status                  # games ludex started itself
 ludex launch --stop "Some Game"
 ```
 
-A store with its own client (Steam, Heroic) is started through that client, which then owns the game: ludex does not track it as a job, but the launcher still shows it as Running. A game ludex starts itself (a local folder) is a background `play` job with its output in a log.
+A store with its own client (Steam, Heroic) is started through that client, which then owns the game: ludex does not track it as a job, but the launcher still shows it as Running. `ludex launch --stop` (and the launcher's Stop) also ends such a game when the store's plugin can name its processes (Steam and Heroic do); the client itself keeps running. A game ludex starts itself (a local folder) is a background `play` job with its output in a log.
 
 ## Per-game settings
 

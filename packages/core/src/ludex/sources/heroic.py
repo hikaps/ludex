@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .procs import command_lines
+from .procs import processes
 from ..plugins import ConfigField, FetchResult, GameLocation, OwnedGame, PlayRecord, Provider, SourceError
 
 _DIRS = (
@@ -132,8 +132,8 @@ def _unixy(arg: str) -> str:
     return _DRIVE.sub("", arg.replace("\\", "/"))
 
 
-def running(config: Mapping[str, str]) -> list[str]:
-    """The sideloaded games with a program of theirs running: a process whose command line names the game's
+def running_pids(config: Mapping[str, str]) -> dict[str, list[int]]:
+    """The sideloaded games with a program of theirs running, each with the pids of that program: a process whose command line names the game's
     executable, or any ``.exe`` inside its folder (Heroic starts a Windows game through Wine or Proton with
     the program's path as an argument). A heuristic: Heroic itself keeps no record of what is running."""
     games = [
@@ -141,13 +141,18 @@ def running(config: Mapping[str, str]) -> list[str]:
         for g in _entries(config)
         if g.get("is_installed") is True and isinstance(g.get("folder_name"), str) and g["folder_name"].strip("/")
     ]
-    found: list[str] = []
-    for argv in command_lines():
+    found: dict[str, list[int]] = {}
+    for pid, argv in processes():
         args = [_unixy(a) for a in argv[1:]] + [argv[0]]
         for app_name, folder, executable in games:
-            if app_name not in found and any(a == executable or (a.startswith(folder) and a.lower().endswith(".exe")) for a in args):
-                found.append(app_name)
+            if any(a == executable or (a.startswith(folder) and a.lower().endswith(".exe")) for a in args):
+                found.setdefault(app_name, []).append(pid)
     return found
+
+
+def running(config: Mapping[str, str]) -> list[str]:
+    """The sideloaded games with a program of theirs running."""
+    return list(running_pids(config))
 
 
 PLUGIN = Provider(
@@ -158,6 +163,7 @@ PLUGIN = Provider(
     installed=installed,
     playtime=playtime,
     running=running,
+    running_pids=running_pids,
     launch_url=lambda store_id: f"heroic://launch?appName={quote(store_id, safe='')}&runner=sideload",
     game_location=game_location,
 )

@@ -26,6 +26,7 @@ from ludex.installed import installed_keys
 from ludex.executables import find_executables
 from ludex.acquire import acquire_game, download_game, format_acquired, job_reporter
 from ludex.jobs import Job, eta_seconds, list_jobs, progress, progress_line, stop_job
+from ludex.running import stop_running_game
 from ludex.playtime import Played, describe_played, epoch, play_stats
 from ludex.actions import list_actions, run_action
 from ludex.game_tabs import PAGE_LIMIT, fetch_game_tab, get_game_tab, list_game_tabs, page_data
@@ -117,7 +118,7 @@ def _parser() -> argparse.ArgumentParser:
     launch.add_argument("--store", help="store to launch from when several can")
     launch.add_argument("--dry-run", action="store_true", help="show how the game would be started and do not start it")
     launch.add_argument("--status", action="store_true", help="list the games ludex started itself (of the game, when one is named) and whether they still run")
-    launch.add_argument("--stop", action="store_true", help="stop the game ludex started")
+    launch.add_argument("--stop", action="store_true", help="stop the game ludex started, or one its store client runs")
 
     action = commands.add_parser("action", help="list or run the extra actions plugins offer for a game")
     action.add_argument("game", help="game id or title")
@@ -907,7 +908,13 @@ def _cmd_launch(args: argparse.Namespace) -> tuple[object, str]:
             raise LudexError("missing_game", "name the game to launch (or use --status)")
         game_id = resolve_game(conn, args.game)
         if args.stop:
-            return _job_stop(conn, "play", game_id)
+            try:
+                return _job_stop(conn, "play", game_id)
+            except LudexError as error:
+                if error.code != "job_not_running":
+                    raise
+            stopped = stop_running_game(paths, sources, conn, game_id)  # a game its store's client runs
+            return {"id": game_id, "stopped": stopped}, f"stopped the game ({len(stopped)} processes)"
         if args.dry_run:
             plan = prepare_launch(conn, sources, game_id, args.store, config_for, get_prefix_root(conn, paths.root / "prefixes"))
             data = {

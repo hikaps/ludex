@@ -6,6 +6,7 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ### Added
 
+- **plugins, cli, gui:** a provider can contribute `running_pids(config)`: the pids of each running game. `ludex launch --stop` and the launcher's Stop then end a game its store's client runs (SIGTERM, then SIGKILL after 10 seconds); the bundled Steam and Heroic plugins provide it.
 - **plugins:** a provider can contribute `launch_env(config, store_id)`: environment variables (for example `LD_PRELOAD`) for games ludex starts itself. The user's per-game `env` wins over them; invalid or failing results are ignored. It does not apply to games a store client starts.
 
 ### Fixed

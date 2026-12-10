@@ -138,6 +138,15 @@ seconds while a launcher is open: keep it cheap, local and free of network. Rais
 it cannot be determined; the core then shows nothing running for that store. Games the core started
 itself are ``play`` jobs and do not need it.
 
+Stopping a client-owned game (optional): ``running_pids(config)`` returns, for each store id the client has
+running, the pids of that game's processes (a mapping of ``str`` to a sequence of ``int``). With it, the core can
+stop such a game (``ludex launch --stop``, the launcher's Stop): it signals those pids and their descendants,
+SIGTERM first and SIGKILL after 10 seconds, only while a pid still belongs to the process it was read as. The
+plugin never signals or spawns anything itself. Name the processes of the game, never the store client's
+own. It is read live and only when the user stops a game, with the same rules as ``running`` (local, no
+network, ``SourceError`` when it cannot be determined, which the core reports as the game not being stoppable).
+It is not a capability of its own.
+
 Launch environment (optional): ``launch_env(config, store_id)`` returns environment variables (for example
 ``LD_PRELOAD``) for a game the core starts itself: through ``launch_command`` or a configured executable or
 runner (a ``play`` job). The user's per-game ``env`` (``ludex game set``) wins over these, and the core's own
@@ -455,6 +464,7 @@ class Provider:
     game_location: Callable[[Mapping[str, str], str], GameLocation] | None = None
     game_tabs: Callable[..., Sequence[GameTab]] | None = None
     launch_env: Callable[..., Mapping[str, str]] | None = None
+    running_pids: Callable[[Mapping[str, str]], Mapping[str, Sequence[int]]] | None = None
 
     @property
     def capabilities(self) -> tuple[str, ...]:
