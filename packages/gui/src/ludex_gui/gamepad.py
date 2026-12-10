@@ -38,6 +38,8 @@ _ARROW_CLASSES = frozenset({
 })
 _SIDEWAYS_ONLY = frozenset({"QQuickTextInput"})  # a one-line field moves its cursor with Left and Right, not Up and Down
 _VERTICAL = frozenset({Qt.Key.Key_Up, Qt.Key.Key_Down})
+COMBO = frozenset({"start", "back"})  # held together for COMBO_HOLD_MS: the launcher comes back over a running game
+COMBO_HOLD_MS = 1000
 REPEAT_DELAY_MS = 400
 REPEAT_INTERVAL_MS = 90
 POLL_MS = 16
@@ -195,12 +197,17 @@ class Gamepad(QObject):
         self._window = window
         self._source = source
         self._held: str | None = None
+        self._combo: set[str] = set()
         self._poll = QTimer(self)
         self._poll.setInterval(POLL_MS)
         self._poll.timeout.connect(self._drain)
         self._repeat = QTimer(self)
         self._repeat.setSingleShot(True)
         self._repeat.timeout.connect(self._again)
+        self._combo_hold = QTimer(self)
+        self._combo_hold.setSingleShot(True)
+        self._combo_hold.setInterval(COMBO_HOLD_MS)
+        self._combo_hold.timeout.connect(self._combo_done)
 
     def start(self) -> None:
         self._poll.start()
@@ -208,9 +215,24 @@ class Gamepad(QObject):
     def close(self) -> None:
         self._poll.stop()
         self._repeat.stop()
+        self._combo_hold.stop()
         self._source.close()
 
+    def _track_combo(self, control: str, pressed: bool) -> None:
+        """Start the hold timer while every control of COMBO is down; this works whichever window has the focus."""
+        if control not in COMBO:
+            return
+        self._combo.add(control) if pressed else self._combo.discard(control)
+        if self._combo == COMBO:
+            self._combo_hold.start()
+        else:
+            self._combo_hold.stop()
+
+    def _combo_done(self) -> None:
+        QMetaObject.invokeMethod(self._window, "showRunningGame", Qt.ConnectionType.DirectConnection)
+
     def press(self, control: str) -> None:
+        self._track_combo(control, True)
         if control not in KEYS and control not in ACTIONS:
             return
         if QGuiApplication.focusWindow() is not self._window:
@@ -237,6 +259,7 @@ class Gamepad(QObject):
         return item is not None and item.property("cursorPosition") is not None and not item.property("readOnly")
 
     def release(self, control: str) -> None:
+        self._track_combo(control, False)
         if control == self._held:
             self._repeat.stop()
             self._held = None

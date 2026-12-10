@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 from importlib import resources
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,7 @@ class Backend(QObject):
     matchesChanged = Signal()
     detailsChanged = Signal()
     activityChanged = Signal()
+    nowPlayingChanged = Signal()
     gameExited = Signal()  # a game that was running has quit: the launcher should take the focus back
     reviewChanged = Signal()
     tabsChanged = Signal()
@@ -155,6 +157,8 @@ class Backend(QObject):
         self._by_job: dict[int, str] = {}  # game id -> what its running job is doing
         self._by_client: set[int] = set()  # games a store client has running (Steam, Heroic), whoever started them
         self._activity: dict[str, str] = {}
+        self._since: dict[int, float] = {}  # game id -> when this launcher first saw it running
+        self._playing: dict[str, Any] = {}
         self._jobs_seen: dict[int, str] = {}
         self._covers: dict[int, str] = {}
         self._cover_tried: set[int] = set()
@@ -248,11 +252,15 @@ class Backend(QObject):
     current = Property("QVariantMap", _get_current, notify=currentChanged)
     hits = Property("QVariantList", _get_hits, notify=hitsChanged)
     jobs = Property("QVariantList", _get_jobs, notify=jobsChanged)
+    def _get_playing(self) -> dict[str, Any]:
+        return dict(self._playing)
+
     def _get_activity(self) -> dict[str, str]:
         return dict(self._activity)
 
     runningJobs = Property(int, _get_running_jobs, notify=jobsChanged)
     activity = Property("QVariantMap", _get_activity, notify=activityChanged)
+    nowPlaying = Property("QVariantMap", _get_playing, notify=nowPlayingChanged)  # {gameId, title, since (ms since the epoch)} of the game running longest, or empty
     logo = Property(str, lambda self: QUrl.fromLocalFile(str(resources.files("ludex_gui") / "assets" / "ludex.svg")).toString(), constant=True)
     views = Property("QVariantList", _get_views, constant=True)
     gameTabs = Property("QVariantList", _get_tabs, notify=tabsChanged)
@@ -686,6 +694,13 @@ class Backend(QObject):
             self.activityChanged.emit()
             if quit_:
                 self.gameExited.emit()
+        live = {int(game) for game, what in self._activity.items() if what == "Running"}
+        now = time.time()
+        self._since = {game: self._since.get(game, now) for game in live}
+        first = min(live, key=self._since.__getitem__, default=None)
+        if first != self._playing.get("gameId"):
+            self._playing = {} if first is None else {"gameId": first, "title": self._title_of(first), "since": int(self._since[first] * 1000)}
+            self.nowPlayingChanged.emit()
 
     def _handoff_expired(self, game_id: int, launch: int) -> None:
         """The client was asked to start the game and nothing ever showed it running."""

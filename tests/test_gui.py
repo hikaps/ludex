@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -1542,3 +1543,92 @@ def test_a_tab_answer_that_arrives_after_the_page_moved_on_is_dropped(qapp, tmp_
         time.sleep(0.01)
     assert backend.gameTabs == []
     backend.closeDown()
+
+
+def _running_world(qapp, tmp_path, monkeypatch, console=True, focused=True):
+    """A console launcher whose store client "runs" Doom as a real child process."""
+    paths = _paths(tmp_path)
+    conn = connect(paths.database)
+    import_account(conn, "m", [OwnedGame("shop", "7", "Doom")], store="shop")
+    conn.close()
+    add_account(paths, "main", "shop", {})
+    game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    alive = {"7": [game.pid]}
+    shop = Provider("shop", "s", (), launch_url=lambda i: f"shop://{i}", running=lambda c: list(alive), running_pids=lambda c: dict(alive))
+    launcher = _launcher(paths, {"shop": shop}, frozenset(), console)
+    window = launcher.window
+    monkeypatch.setattr(gamepad_mod.QGuiApplication, "focusWindow", staticmethod(lambda: window if focused else None))
+    return launcher, window, game, alive
+
+
+def test_the_launcher_knows_which_game_runs_and_forgets_it_when_it_quits(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch)
+    try:
+        backend = launcher.backend
+        assert backend.nowPlaying == {}
+        backend.pollJobs()
+        assert (backend.nowPlaying["gameId"], backend.nowPlaying["title"]) == (1, "Doom") and backend.nowPlaying["since"] > 0
+        alive.clear()
+        backend.pollJobs()
+        assert backend.nowPlaying == {}
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_console_mode_shows_the_running_game_screen_and_stop_game_confirms_then_ends_it(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch)
+    try:
+        page = window.findChild(QObject, "runningPage")
+        assert not page.isVisible()
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: page.isVisible())
+        assert _find_item(page, "runningTitle").property("text") == "Doom" and _find_item(page, "runningElapsed").property("text") == "0:00"
+        _click(window, "stopGame")
+        confirm = window.findChild(QObject, "stopConfirm")
+        _until(qapp, lambda: confirm.property("opened"))
+        assert game.poll() is None  # asking is not stopping
+        QMetaObject.invokeMethod(confirm, "accept", Qt.ConnectionType.DirectConnection)
+        assert game.wait(timeout=20) == -15
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_back_to_game_leaves_the_screen_and_a_held_start_select_brings_it_back_even_without_focus(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(gamepad_mod, "COMBO_HOLD_MS", 50)
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, focused=False)  # the game has the focus
+    try:
+        pad = gamepad_mod.Gamepad(window, _FakeSource())
+        launcher.backend.pollJobs()
+        _until(qapp, lambda: window.property("runningScreen"))
+        QMetaObject.invokeMethod(window, "backToGame", Qt.ConnectionType.DirectConnection)
+        assert not window.property("runningScreen")
+        pad.press("start")
+        pad.release("start")  # Start alone is not the combo
+        pad.press("back")
+        pad.release("back")
+        QThread.msleep(120)
+        qapp.processEvents()
+        assert not window.property("runningScreen")
+        pad.press("start")
+        pad.press("back")
+        _until(qapp, lambda: window.property("runningScreen"))
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
+def test_desktop_mode_has_no_running_game_screen(qapp, tmp_path, monkeypatch):
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, console=False)
+    try:
+        launcher.backend.pollJobs()
+        qapp.processEvents()
+        assert launcher.backend.nowPlaying["title"] == "Doom" and not window.property("runningScreen")
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()

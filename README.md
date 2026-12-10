@@ -41,7 +41,7 @@ ludex gui
 
 ### Controller
 
-With the `gamepad` extra a controller drives the launcher, only while its window has focus: D-pad or left stick move, A selects, B goes back, X plays or installs, LB and RB switch pages, Y jumps to search, Start opens a menu with Quit and the mode switch. On a text field A opens an on-screen keyboard (Shift, 123 for symbols, Left/Right to move the cursor, Delete, Clear; Done submits, B closes it). Keyboard equivalents: `Ctrl+P`, `Ctrl+PgUp`, `Ctrl+PgDown`.
+With the `gamepad` extra a controller drives the launcher, only while its window has focus: D-pad or left stick move, A selects, B goes back, holding Start + Select over a running game brings the launcher back (console mode), X plays or installs, LB and RB switch pages, Y jumps to search, Start opens a menu with Quit and the mode switch. On a text field A opens an on-screen keyboard (Shift, 123 for symbols, Left/Right to move the cursor, Delete, Clear; Done submits, B closes it). Keyboard equivalents: `Ctrl+P`, `Ctrl+PgUp`, `Ctrl+PgDown`.
 
 ### Console mode
 

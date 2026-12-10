@@ -45,6 +45,8 @@ ludex gui --console        # or: ludex-gui --console
 
 Fullscreen and 25% larger, in a living-room layout for a TV or a handheld: a tab row instead of the sidebar, big covers, Play focused on a game, button hints in the status bar (`QT_SCALE_FACTOR` overrides the size). The Start menu, the sidebar and `F11` switch between desktop and console mode; the launcher restarts in the other mode.
 
+While a game runs (one ludex started, or one a store client runs), console mode shows a **Now playing** screen: the title, how long this launcher has seen it running, **Back to game** (minimizes the launcher so the game is in front) and **Stop game** (asks first, then ends the game; the store client keeps running). With a controller, holding **Start + Select** for one second brings the launcher back in front of the game on that screen, even while the game has the focus; the game keeps running. It is not an overlay: the launcher is a window of its own, and whether the compositor lets it come in front of a fullscreen game depends on it.
+
 ## Application menu
 
 ```sh
