@@ -384,3 +384,22 @@ def test_without_a_cache_a_key_asks_steam_and_without_a_key_there_is_nothing_to_
 
     keyed = dict(config, api_key="A" * 32)
     assert [a.id for a in _ach(web, keyed, "440")] == ["W"] and len(asked) == 1
+
+
+def test_a_half_written_or_unexpected_cache_falls_back_instead_of_crashing(tmp_path):
+    config = _steam_stats(tmp_path, schema={"2": _bits("A")}, mine={"2": {"data": 1}})
+    cache = tmp_path / "appcache" / "stats"
+    for raw in (b"\x00cache\x00\x02crc\x00\x01", b"\x00cache\x00\x07x\x00\x01\x02"):  # cut off in the middle of a value
+        (cache / "UserGameStats_91259273_440.bin").write_bytes(raw)
+        assert _ach(_no_request, config, "440") == []
+    wide = _steam_stats(tmp_path, schema={"2": {"type": "ACHIEVEMENTS", "bits": {"40": {"name": "X"}}}, "\u00b2": _bits("A")}, mine={"2": {"data": 1}})
+    assert _ach(_no_request, wide, "440") == []  # a bit a stat cannot hold is not read halfway
+
+
+def test_a_configured_steam_id_that_is_no_id_never_picks_another_users_file(tmp_path):
+    config = _steam_stats(tmp_path, schema={"2": _bits("A")}, mine={"2": {"data": 1}})
+    (tmp_path / "userdata" / "91259273").mkdir(parents=True)  # the only user on this machine
+    assert [a.id for a in _ach(_no_request, dict(config, steam_id=""), "440")] == ["A"]  # no id set: the only user
+    with pytest.raises(SourceError) as error:
+        _ach(_no_request, dict(config, steam_id="1234"), "440")
+    assert error.value.code == "invalid_config"

@@ -18,6 +18,7 @@ from urllib.parse import quote, urlsplit
 
 import json
 import re
+import struct
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +34,7 @@ from .steam_cache import cached_games
 
 DEFAULT_BASE_URL = "https://api.steampowered.com"
 MAX_BODY_BYTES = 8 * 1024 * 1024
-_STEAM_ID = re.compile(r"\d{17}")
+_STEAM_ID = re.compile(r"[0-9]{17}")
 _API_KEY = re.compile(r"[0-9A-Fa-f]{32}")
 _STEAM_DIRS = (
     "~/.local/share/Steam",
@@ -170,6 +171,10 @@ def _text(value: object) -> str:
     return _line(value)
 
 
+def _index(key: object) -> bool:
+    return isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 6
+
+
 def _local_achievements(steam_dir: Path, account: int, store_id: str) -> list[Achievement] | None:
     """The achievements the Steam client keeps for one app (``appcache/stats``); None when it holds none for this account.
 
@@ -183,19 +188,21 @@ def _local_achievements(steam_dir: Path, account: int, store_id: str) -> list[Ac
                 return None
         mine = vdf.binary_loads((stats / f"UserGameStats_{account}_{store_id}.bin").read_bytes()).get("cache")
         schema = vdf.binary_loads((stats / f"UserGameStatsSchema_{store_id}.bin").read_bytes()).get(store_id, {}).get("stats")
-    except (OSError, SyntaxError, ValueError, IndexError, UnicodeError, AttributeError):
+    except (OSError, SyntaxError, ValueError, IndexError, UnicodeError, AttributeError, struct.error):  # a file the client is still writing is cut short
         return None
     if not isinstance(mine, dict) or not isinstance(schema, dict):
         return None
     found = []
-    for key in sorted((k for k in schema if str(k).isdigit()), key=int):
+    for key in sorted((k for k in schema if _index(k)), key=int):
         stat = schema[key]
         if not isinstance(stat, dict) or stat.get("type") != "ACHIEVEMENTS" or not isinstance(stat.get("bits"), dict):
             continue
         entry = mine.get(key) if isinstance(mine.get(key), dict) else {}
         data = entry.get("data") if isinstance(entry.get("data"), int) else 0
         times = entry.get("AchievementTimes") if isinstance(entry.get("AchievementTimes"), dict) else {}
-        for bit in sorted((b for b in stat["bits"] if str(b).isdigit() and int(b) < 32), key=int):
+        if not all(_index(b) and int(b) < 32 for b in stat["bits"]):
+            return None  # a layout this reads wrongly would give a partial list
+        for bit in sorted(stat["bits"], key=int):
             info = stat["bits"][bit]
             api_name = _line(info.get("name")) if isinstance(info, dict) else ""
             if not api_name:
@@ -213,8 +220,10 @@ def _local_achievements(steam_dir: Path, account: int, store_id: str) -> list[Ac
 def _account_id(config: Mapping[str, str], steam_dir: Path) -> int | None:
     """The Steam account id (the number in the cache file names): the configured or detected user, else the only one."""
     steam_id = config.get("steam_id") or _detect_steam_id(steam_dir)
-    if isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id):
+    if isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id) and int(steam_id) > _STEAM_ID_BASE:
         return int(steam_id) - _STEAM_ID_BASE
+    if config.get("steam_id"):
+        return None  # a configured id that is no id: never another user's file
     users = [p.name for p in (steam_dir / "userdata").glob("*") if p.is_dir() and p.name.isdigit() and p.name != "0"]
     return int(users[0]) if len(users) == 1 else None
 
