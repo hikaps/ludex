@@ -4,6 +4,8 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-10
+
 ### Changed
 
 - **steam:** achievements are read from the Steam client's own cache on this machine (`appcache/stats`), so they need no Web API key and no network, and show once Steam has written them and ludex next syncs the game. A Web API key is asked only for a game without a local cache. With several Steam users on the machine and no `steam_id` in the account, the sync stops with a notice that names the setting.
