@@ -165,54 +165,76 @@ def _unlocked_at(stamp: object) -> str:
 
 
 def _text(value: object) -> str:
-    """A schema display string: plain, or one per language (English, else the first)."""
+    """A schema display string: plain, or one per language (English, else the first usable one)."""
     if isinstance(value, dict):
-        value = value.get("english") or next((v for k, v in value.items() if k != "token" and isinstance(v, str) and v), "")
+        for language in ("english", *(k for k in value if k not in ("english", "token"))):
+            if text := _line(value.get(language)):
+                return text
+        return ""
     return _line(value)
 
 
-def _index(key: object) -> bool:
-    return isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 6
+def _index(key: object, digits: int = 6) -> bool:
+    return isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= digits
+
+
+def _read_cache(path: Path) -> dict[str, Any] | None:
+    """One binary VDF file of the client's cache; None when there is none, ValueError when it cannot be read."""
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_BODY_BYTES + 1)
+        if len(raw) > MAX_BODY_BYTES:
+            raise ValueError("too large")
+        return vdf.binary_loads(raw)
+    except (OSError, SyntaxError, ValueError, IndexError, TypeError, UnicodeError, AttributeError, struct.error) as exc:  # a file the client is still writing is cut short
+        raise ValueError("unreadable") from exc
 
 
 def _local_achievements(steam_dir: Path, account: int, store_id: str) -> list[Achievement] | None:
     """The achievements the Steam client keeps for one app (``appcache/stats``); None when it holds none for this account.
 
     A stat of type ``ACHIEVEMENTS`` in the schema names up to 32 achievements by bit; the user's file holds the unlocked
-    bits and a time per unlocked bit. Both are the client's own undocumented binary VDF: anything unexpected is None.
+    bits and a time per unlocked bit. Both are the client's own undocumented binary VDF: a file that is there but not
+    as expected raises ValueError, so that a half-read answer never replaces a whole one.
     """
     stats = steam_dir / "appcache" / "stats"
-    try:
-        for path in (stats / f"UserGameStats_{account}_{store_id}.bin", stats / f"UserGameStatsSchema_{store_id}.bin"):
-            if path.stat().st_size > MAX_BODY_BYTES:
-                return None
-        mine = vdf.binary_loads((stats / f"UserGameStats_{account}_{store_id}.bin").read_bytes()).get("cache")
-        schema = vdf.binary_loads((stats / f"UserGameStatsSchema_{store_id}.bin").read_bytes()).get(store_id, {}).get("stats")
-    except (OSError, SyntaxError, ValueError, IndexError, UnicodeError, AttributeError, struct.error):  # a file the client is still writing is cut short
+    mine = _read_cache(stats / f"UserGameStats_{account}_{store_id}.bin")
+    schema = _read_cache(stats / f"UserGameStatsSchema_{store_id}.bin")
+    if mine is None or schema is None:
         return None
+    app = schema.get(store_id)
+    mine, schema = mine.get("cache"), app.get("stats") if isinstance(app, dict) else None
     if not isinstance(mine, dict) or not isinstance(schema, dict):
-        return None
+        raise ValueError("unexpected layout")
     found = []
     for key in sorted((k for k in schema if _index(k)), key=int):
         stat = schema[key]
-        if not isinstance(stat, dict) or stat.get("type") != "ACHIEVEMENTS" or not isinstance(stat.get("bits"), dict):
-            continue
-        entry = mine.get(key) if isinstance(mine.get(key), dict) else {}
-        data = entry.get("data") if isinstance(entry.get("data"), int) else 0
-        times = entry.get("AchievementTimes") if isinstance(entry.get("AchievementTimes"), dict) else {}
-        if not all(_index(b) and int(b) < 32 for b in stat["bits"]):
-            return None  # a layout this reads wrongly would give a partial list
+        if not isinstance(stat, dict):
+            raise ValueError("unexpected layout")
+        if "bits" not in stat:
+            continue  # a counter or a rating
+        if stat.get("type") != "ACHIEVEMENTS" or not isinstance(stat["bits"], dict):
+            raise ValueError("unexpected layout")
+        entry = mine.get(key, {})
+        if not isinstance(entry, dict):
+            raise ValueError("unexpected layout")
+        data = entry.get("data", 0)
+        times = entry.get("AchievementTimes", {})
+        if not isinstance(data, int) or isinstance(data, bool) or not isinstance(times, dict) or not all(_index(b) and int(b) < 32 for b in stat["bits"]):
+            raise ValueError("unexpected layout")
         for bit in sorted(stat["bits"], key=int):
             info = stat["bits"][bit]
             api_name = _line(info.get("name")) if isinstance(info, dict) else ""
             if not api_name:
-                return None
+                raise ValueError("unexpected layout")
             display = info.get("display") if isinstance(info.get("display"), dict) else {}
             stamp = times.get(bit)
             unlocked = (isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0) or bool((data & 0xFFFFFFFF) >> int(bit) & 1)
             found.append(Achievement(
                 api_name, _text(display.get("name")) or api_name, _text(display.get("desc")),
-                _unlocked_at(stamp) if unlocked else None, str(display.get("hidden")) == "1",
+                _unlocked_at(stamp) if unlocked else None, display.get("hidden") in ("1", 1),
             ))
     return found
 
@@ -224,7 +246,7 @@ def _account_id(config: Mapping[str, str], steam_dir: Path) -> int | None:
         return int(steam_id) - _STEAM_ID_BASE
     if config.get("steam_id"):
         return None  # a configured id that is no id: never another user's file
-    users = [p.name for p in (steam_dir / "userdata").glob("*") if p.is_dir() and p.name.isdigit() and p.name != "0"]
+    users = [p.name for p in (steam_dir / "userdata").glob("*") if p.is_dir() and _index(p.name, 10) and p.name != "0"]
     return int(users[0]) if len(users) == 1 else None
 
 
@@ -245,12 +267,21 @@ def achievements(config: Mapping[str, str], store_id: str, *, client: httpx.Clie
         steam_dir = None
     if steam_dir is not None:
         account = _account_id(config, steam_dir)
-        local = _local_achievements(steam_dir, account, str(int(store_id))) if account is not None else None
-        if local is not None:
-            return local
+        unreadable = False
+        if account is not None:
+            try:
+                local = _local_achievements(steam_dir, account, str(int(store_id)))
+            except ValueError:
+                local, unreadable = None, True
+            if local is not None:
+                return local
+            if not steam_id:
+                steam_id = str(account + _STEAM_ID_BASE)
         if not api_key:
             if account is None:
                 raise SourceError("invalid_config", "cannot tell which Steam user to read achievements for; set steam_id")
+            if unreadable:
+                raise SourceError("steam_cache_unreadable", "Steam's achievement cache for this game could not be read; ludex tries again later")
             return []
     if not api_key:
         raise SourceError("invalid_config", "Steam achievements need a Steam install on this machine or a Web API key in the account")
