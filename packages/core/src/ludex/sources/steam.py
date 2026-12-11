@@ -163,14 +163,88 @@ def _unlocked_at(stamp: object) -> str:
     return ""  # unlocked at an unknown time
 
 
+def _text(value: object) -> str:
+    """A schema display string: plain, or one per language (English, else the first)."""
+    if isinstance(value, dict):
+        value = value.get("english") or next((v for k, v in value.items() if k != "token" and isinstance(v, str) and v), "")
+    return _line(value)
+
+
+def _local_achievements(steam_dir: Path, account: int, store_id: str) -> list[Achievement] | None:
+    """The achievements the Steam client keeps for one app (``appcache/stats``); None when it holds none for this account.
+
+    A stat of type ``ACHIEVEMENTS`` in the schema names up to 32 achievements by bit; the user's file holds the unlocked
+    bits and a time per unlocked bit. Both are the client's own undocumented binary VDF: anything unexpected is None.
+    """
+    stats = steam_dir / "appcache" / "stats"
+    try:
+        for path in (stats / f"UserGameStats_{account}_{store_id}.bin", stats / f"UserGameStatsSchema_{store_id}.bin"):
+            if path.stat().st_size > MAX_BODY_BYTES:
+                return None
+        mine = vdf.binary_loads((stats / f"UserGameStats_{account}_{store_id}.bin").read_bytes()).get("cache")
+        schema = vdf.binary_loads((stats / f"UserGameStatsSchema_{store_id}.bin").read_bytes()).get(store_id, {}).get("stats")
+    except (OSError, SyntaxError, ValueError, IndexError, UnicodeError, AttributeError):
+        return None
+    if not isinstance(mine, dict) or not isinstance(schema, dict):
+        return None
+    found = []
+    for key in sorted((k for k in schema if str(k).isdigit()), key=int):
+        stat = schema[key]
+        if not isinstance(stat, dict) or stat.get("type") != "ACHIEVEMENTS" or not isinstance(stat.get("bits"), dict):
+            continue
+        entry = mine.get(key) if isinstance(mine.get(key), dict) else {}
+        data = entry.get("data") if isinstance(entry.get("data"), int) else 0
+        times = entry.get("AchievementTimes") if isinstance(entry.get("AchievementTimes"), dict) else {}
+        for bit in sorted((b for b in stat["bits"] if str(b).isdigit() and int(b) < 32), key=int):
+            info = stat["bits"][bit]
+            api_name = _line(info.get("name")) if isinstance(info, dict) else ""
+            if not api_name:
+                return None
+            display = info.get("display") if isinstance(info.get("display"), dict) else {}
+            stamp = times.get(bit)
+            unlocked = (isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0) or bool((data & 0xFFFFFFFF) >> int(bit) & 1)
+            found.append(Achievement(
+                api_name, _text(display.get("name")) or api_name, _text(display.get("desc")),
+                _unlocked_at(stamp) if unlocked else None, str(display.get("hidden")) == "1",
+            ))
+    return found
+
+
+def _account_id(config: Mapping[str, str], steam_dir: Path) -> int | None:
+    """The Steam account id (the number in the cache file names): the configured or detected user, else the only one."""
+    steam_id = config.get("steam_id") or _detect_steam_id(steam_dir)
+    if isinstance(steam_id, str) and _STEAM_ID.fullmatch(steam_id):
+        return int(steam_id) - _STEAM_ID_BASE
+    users = [p.name for p in (steam_dir / "userdata").glob("*") if p.is_dir() and p.name.isdigit() and p.name != "0"]
+    return int(users[0]) if len(users) == 1 else None
+
+
 def achievements(config: Mapping[str, str], store_id: str, *, client: httpx.Client | None = None, base_url: str = DEFAULT_BASE_URL) -> list[Achievement]:
-    """The player's achievements for one app: one Web API call. Ids are Steam's ``apiname``, which survives reordering."""
+    """The player's achievements for one app. Ids are Steam's ``apiname``, which survives reordering.
+
+    The local Steam client's cache answers first (no network, no key). Without it, a Web API key asks Steam (one call).
+    A local install without a cache for the app and without a key has none to show yet: Steam writes it the first
+    time the game is played, and ludex looks again after the game has been played.
+    """
     if not (store_id.isascii() and store_id.isdigit() and len(store_id) <= 12):
         raise SourceError("steam_bad_app", "not a Steam app id")
     api_key = config.get("api_key")
     steam_id = config.get("steam_id")
+    try:
+        steam_dir = _steam_dir(config)
+    except SourceError:
+        steam_dir = None
+    if steam_dir is not None:
+        account = _account_id(config, steam_dir)
+        local = _local_achievements(steam_dir, account, str(int(store_id))) if account is not None else None
+        if local is not None:
+            return local
+        if not api_key:
+            if account is None:
+                raise SourceError("invalid_config", "cannot tell which Steam user to read achievements for; set steam_id")
+            return []
     if not api_key:
-        raise SourceError("invalid_config", "Steam achievements need a Web API key in the account")
+        raise SourceError("invalid_config", "Steam achievements need a Steam install on this machine or a Web API key in the account")
     if not steam_id:
         try:
             steam_id = _detect_steam_id(_steam_dir(config))

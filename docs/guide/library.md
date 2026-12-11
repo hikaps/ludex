@@ -57,7 +57,9 @@ ludex dedupe --dry-run         # preview joining games matched to one database e
 
 ## Achievements
 
-Stores whose plugin supports it (Steam, with a Web API key and public game details) report the achievements of the games you own. ludex keeps the answers in its database and never shows a figure it did not get whole.
+Stores whose plugin supports it report the achievements of the games you own. ludex keeps the answers in its database and never shows a figure it did not get whole.
+
+Steam needs no key: ludex reads the achievements the Steam client keeps on this machine (`appcache/stats`, for the games you have played or that Steam has looked up for you), so nothing is fetched and the numbers are as fresh as Steam's own cache. With several Steam users on the machine, set `steam_id` in the account. A game Steam has no cache for asks the Web API when the account has an `api_key` (and public game details); without a key it shows no achievements until Steam has written its cache.
 
 ```sh
 ludex achievements --sync              # ask for games never asked or played since (at most 25 copies per run; --limit N raises it)

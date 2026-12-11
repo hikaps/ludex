@@ -331,3 +331,56 @@ def test_an_oversize_achievement_body_is_refused():
     with pytest.raises(SourceError) as info:
         _ach(respond(content=b"x" * (MAX_BODY_BYTES + 1)))
     assert info.value.code == "steam_bad_response"
+
+
+def _steam_stats(tmp_path, app="440", account=91259273, mine=None, schema=None, raw=None):
+    """A Steam folder with the client's stats cache for one app (binary VDF, as Steam writes it)."""
+    import vdf
+
+    (tmp_path / "steamapps").mkdir(exist_ok=True)
+    stats = tmp_path / "appcache" / "stats"
+    stats.mkdir(parents=True, exist_ok=True)
+    (stats / f"UserGameStats_{account}_{app}.bin").write_bytes(raw if raw is not None else vdf.binary_dumps({"cache": mine}))
+    (stats / f"UserGameStatsSchema_{app}.bin").write_bytes(vdf.binary_dumps({app: {"stats": schema}}))
+    return {"steam_dir": str(tmp_path), "steam_id": str(76561197960265728 + account)}
+
+
+def _bits(*names):
+    return {"type": "ACHIEVEMENTS", "bits": {str(i): {"name": n, "display": {"name": {"english": f"Name {n}", "token": "T"}, "desc": {"english": f"Does {n}"}, **({"hidden": "1"} if n == "HID" else {})}} for i, n in enumerate(names)}}
+
+
+def _no_request(request):
+    raise AssertionError("the local cache needs no request")
+
+
+def test_the_steam_clients_own_stats_cache_answers_without_a_key_or_a_request(tmp_path):
+    config = _steam_stats(
+        tmp_path,
+        schema={"1": {"type": "INT", "name": "KILLS"}, "8": _bits("A", "B", "C"), "9": _bits("HID", "E")},
+        mine={"crc": 1, "8": {"data": 0b101, "AchievementTimes": {"0": 1436938077, "2": 1437127179}}, "9": {"data": -2147483647}},  # stat 9: bit 0 and bit 31 set, no times
+    )
+    found = _ach(_no_request, config, "440")
+    assert [(a.id, a.unlocked_at) for a in found] == [("A", "2015-07-15T05:27:57Z"), ("B", None), ("C", "2015-07-17T09:59:39Z"), ("HID", ""), ("E", None)]
+    assert found[0].name == "Name A" and found[0].description == "Does A" and [a.hidden for a in found] == [False, False, False, True, False]
+
+
+def test_a_time_alone_or_a_bit_alone_marks_an_achievement_unlocked_and_another_users_file_is_not_read(tmp_path):
+    config = _steam_stats(tmp_path, schema={"2": _bits("A", "B")}, mine={"2": {"data": 0b10, "AchievementTimes": {"0": 1436938077}}})
+    assert [a.unlocked_at is not None for a in _ach(_no_request, config, "440")] == [True, True]
+    other = dict(config, steam_id=str(76561197960265728 + 5))  # a file exists for another account only
+    assert _ach(_no_request, other, "440") == []
+
+
+def test_without_a_cache_a_key_asks_steam_and_without_a_key_there_is_nothing_to_show_yet(tmp_path):
+    config = _steam_stats(tmp_path, schema={"2": _bits("A")}, mine={"2": {"data": 1}})
+    for raw in (b"not vdf at all", b"\x00\x00\x00"):  # a file the client is still writing, or one in a layout nobody expects
+        (tmp_path / "appcache" / "stats" / "UserGameStats_91259273_440.bin").write_bytes(raw)
+        assert _ach(_no_request, config, "440") == []
+    asked = []
+
+    def web(request):
+        asked.append(request.url.path)
+        return httpx.Response(200, json=_stats([{"apiname": "W", "achieved": 0, "name": "Web", "description": ""}]))
+
+    keyed = dict(config, api_key="A" * 32)
+    assert [a.id for a in _ach(web, keyed, "440")] == ["W"] and len(asked) == 1
