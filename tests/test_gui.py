@@ -151,6 +151,28 @@ def test_plugin_views_are_pages_and_an_action_runs_only_after_confirmation(qapp,
     launcher.backend.closeDown()
 
 
+def test_a_plugin_page_and_a_minimize_and_restore_log_no_qml_warnings(qapp, tmp_path):
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+    warnings: list[str] = []
+    previous = qInstallMessageHandler(lambda kind, context, text: warnings.append(text) if kind != QtMsgType.QtDebugMsg else None)
+    try:
+        paths, _, _, _, provider = _view_world(tmp_path)
+        launcher = _launcher(paths, {"demo": provider})
+        window = launcher.window
+        people = launcher.backend.views[0]
+        QMetaObject.invokeMethod(window, "go", Q_ARG("QVariant", "view:0"))
+        _until(qapp, lambda: len(people.rows) == 1)
+        window.showMaximized()
+        window.showMinimized()
+        window.showNormal()
+        qapp.processEvents()
+        launcher.backend.closeDown()
+    finally:
+        qInstallMessageHandler(previous)
+    assert [w for w in warnings if "rearrange" in w or "Injection of parameters" in w] == []
+
+
 def test_a_slow_failure_lands_on_its_own_page_and_refresh_retries(qapp, tmp_path):
     paths, _, _, gate, provider = _view_world(tmp_path)
     launcher = _launcher(paths, {"demo": provider})
@@ -1589,7 +1611,10 @@ def test_console_mode_shows_the_running_game_screen_and_stop_game_confirms_then_
         confirm = window.findChild(QObject, "stopConfirm")
         _until(qapp, lambda: confirm.property("opened"))
         assert game.poll() is None  # asking is not stopping
-        QMetaObject.invokeMethod(confirm, "accept", Qt.ConnectionType.DirectConnection)
+        assert window.activeFocusItem().property("text") == "Cancel"  # the safe answer is the default
+        gamepad_mod.send_key(window, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier)  # D-pad left, as a controller sends it
+        assert window.activeFocusItem().property("text") == "Yes"
+        gamepad_mod.send_key(window, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)  # A
         assert game.wait(timeout=20) == -15
     finally:
         game.kill()

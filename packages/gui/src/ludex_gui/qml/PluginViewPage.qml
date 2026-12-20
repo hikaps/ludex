@@ -90,7 +90,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            Txt { text: view.page.title; font.pixelSize: Theme.title; font.bold: true; elide: Text.ElideRight; Layout.maximumWidth: parent.width * 0.5 }
+            Txt { text: view.page.title; font.pixelSize: Theme.title; font.bold: true; elide: Text.ElideRight; Layout.maximumWidth: view.width * 0.5 }
             Txt { Layout.fillWidth: true; text: view.page.text; color: view.page.error !== "" ? Theme.bad : Theme.muted; elide: Text.ElideRight }
             Btn {
                 id: actionsButton
