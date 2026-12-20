@@ -148,7 +148,13 @@ def _handles_arrows(item: QQuickItem | None, key: Qt.Key) -> bool:
     """True when the focused item, or a list or grid around it, moves something with the arrows itself.
 
     A modal popup accepts every key that reaches it, so acceptance alone cannot tell a control from a popup.
+    A dialog's button box lays its buttons out in a list that never moves the focus, so its arrows walk by position.
     """
+    node = item
+    while node is not None:
+        if node.inherits("QQuickDialogButtonBox"):
+            return False
+        node = node.parentItem()
     while item is not None:
         meta = item.metaObject()
         while meta is not None:

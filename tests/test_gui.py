@@ -1611,7 +1611,10 @@ def test_console_mode_shows_the_running_game_screen_and_stop_game_confirms_then_
         confirm = window.findChild(QObject, "stopConfirm")
         _until(qapp, lambda: confirm.property("opened"))
         assert game.poll() is None  # asking is not stopping
-        QMetaObject.invokeMethod(confirm, "accept", Qt.ConnectionType.DirectConnection)
+        assert window.activeFocusItem().property("text") == "Cancel"  # the safe answer is the default
+        gamepad_mod.send_key(window, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier)  # D-pad left, as a controller sends it
+        assert window.activeFocusItem().property("text") == "Yes"
+        gamepad_mod.send_key(window, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)  # A
         assert game.wait(timeout=20) == -15
     finally:
         game.kill()
