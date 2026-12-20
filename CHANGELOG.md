@@ -4,6 +4,16 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.69.1] - 2026-12-19
+
+### Fixed
+
+- **achievements:** a game may list up to 10000 achievements (before: 1000, so Steam games such as PAYDAY 2 failed with "invalid achievements" on every sync).
+
+### Changed
+
+- **gui:** holding Start + Select brings the launcher back in front in desktop mode too, and when no game runs (before: only over a running game in console mode).
+
 ## [0.69.0] - 2026-12-10
 
 ### Changed

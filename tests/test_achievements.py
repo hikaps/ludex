@@ -8,6 +8,7 @@ import pytest
 from ludex import storage
 from ludex.accounts import add_account
 from ludex.achievements import (
+    MAX_ITEMS,
     achievement_summary,
     game_achievements,
     library_achievements,
@@ -110,7 +111,7 @@ def test_a_resync_reports_exactly_the_items_that_were_locked_and_are_now_unlocke
         [Achievement("a0", "X", unlocked_at="yesterday")],
         [Achievement("a0", "X", "d" * 1001)],
         ["not an Achievement"],
-        [Achievement(f"a{i}", "X") for i in range(1001)],
+        [Achievement(f"a{i}", "X") for i in range(MAX_ITEMS + 1)],
         "ab",
         [Achievement("a0", "bad \ud800 text")],  # a lone surrogate cannot be stored
         [Achievement("a0", "X", unlocked_at="2026-01-02")],  # not a full UTC time
@@ -362,3 +363,11 @@ def test_a_run_can_target_one_copy_and_cap_the_requests_made(tmp_path):
     other.calls.clear()
     result = sync_achievements(paths, conn, sources, force=True, max_requests=1)
     assert shop.calls == ["1"] and other.calls == [] and "shop:m" in result.problems  # a refused answer used the request too
+
+
+def test_a_game_with_thousands_of_achievements_is_kept_whole(tmp_path):
+    paths, conn = _library(tmp_path, games=(("1", "Bold New World"),))
+    shop = Shop()
+    shop.answers["1"] = [Achievement(f"a{i}", f"Name {i}", unlocked_at=STAMP if i < 3 else None) for i in range(5000)]  # as Steam lists one
+    assert _sync(paths, conn, shop).synced == 1
+    assert (achievement_summary(conn)[1].unlocked, achievement_summary(conn)[1].total) == (3, 5000)

@@ -23,7 +23,7 @@ from .playtime import epoch, play_stats
 from .plugins import Achievement, Provider
 from .storage import utc_now, writer_lock
 
-MAX_ITEMS = 1000
+MAX_ITEMS = 10_000  # Steam has games with 5000
 MAX_ID = 200
 MAX_NAME = 200
 MAX_DESCRIPTION = 1000

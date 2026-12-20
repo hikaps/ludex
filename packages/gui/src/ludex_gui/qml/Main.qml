@@ -18,6 +18,9 @@ ApplicationWindow {
     property string section: "library"
     // Console mode shows the running game's screen while one runs and the launcher is in front.
     property bool showRunning: false
+    // How the window last showed (a minimized window comes back like this, maximized or not).
+    property int restoreVisibility: consoleMode ? Window.FullScreen : Window.Windowed
+    onVisibilityChanged: if (visibility === Window.Windowed || visibility === Window.Maximized || visibility === Window.FullScreen) restoreVisibility = visibility
     readonly property bool runningScreen: consoleMode && showRunning && backend.nowPlaying.gameId !== undefined
     readonly property var libraryPage: section === "installed" ? installedPage : library
     readonly property bool gameOpen: backend.current.gameId !== undefined
@@ -83,12 +86,12 @@ ApplicationWindow {
         function onNowPlayingChanged() { win.showRunning = backend.nowPlaying.gameId !== undefined }
         function onGameRaised(raised) { if (!raised) win.showMinimized() }
     }
-    // The held Start + Select (gamepad.py): bring the launcher back over the running game, on its screen.
-    function showRunningGame() {
-        if (!consoleMode || backend.nowPlaying.gameId === undefined) return
+    // The held Start + Select (gamepad.py): bring the launcher back in front, in either mode, over a running game
+    // on its Now playing screen (console mode).
+    function bringBack() {
         menu.close()
-        showRunning = true
-        if (visibility === Window.Minimized) visibility = Window.FullScreen
+        if (consoleMode && backend.nowPlaying.gameId !== undefined) showRunning = true
+        if (visibility === Window.Minimized) visibility = restoreVisibility
         win.raise()
         win.requestActivate()
     }
