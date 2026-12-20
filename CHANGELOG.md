@@ -4,6 +4,10 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- **gui:** holding Start + Select brings the launcher back in front in desktop mode too, and when no game runs (before: only over a running game in console mode).
+
 ## [0.69.0] - 2026-12-10
 
 ### Changed

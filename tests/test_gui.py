@@ -1629,6 +1629,33 @@ def test_back_to_game_leaves_the_screen_and_a_held_start_select_brings_it_back_e
         launcher.backend.closeDown()
 
 
+@pytest.mark.parametrize("console", [False, True])
+def test_a_held_start_select_brings_a_minimized_launcher_back_without_a_running_game(qapp, tmp_path, monkeypatch, console):
+    monkeypatch.setattr(gamepad_mod, "COMBO_HOLD_MS", 50)
+    launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, console=console, focused=False)
+    try:
+        alive.clear()  # nothing runs
+        launcher.backend.pollJobs()
+        pad = gamepad_mod.Gamepad(window, _FakeSource())
+        menu = window.findChild(QObject, "menu")
+        QMetaObject.invokeMethod(window, "openMenu", Qt.ConnectionType.DirectConnection)
+        _until(qapp, lambda: menu.property("opened"))
+        if not console:
+            window.showMaximized()
+            _until(qapp, lambda: window.visibility() == QWindow.Visibility.Maximized)
+        window.showMinimized()
+        _until(qapp, lambda: window.visibility() == QWindow.Visibility.Minimized)
+        pad.press("start")
+        pad.press("back")
+        restored = QWindow.Visibility.FullScreen if console else QWindow.Visibility.Maximized  # as it was before
+        _until(qapp, lambda: window.visibility() == restored)
+        assert not menu.property("opened") and not window.property("runningScreen")
+    finally:
+        game.kill()
+        game.wait()
+        launcher.backend.closeDown()
+
+
 def test_desktop_mode_has_no_running_game_screen(qapp, tmp_path, monkeypatch):
     launcher, window, game, alive = _running_world(qapp, tmp_path, monkeypatch, console=False)
     try:

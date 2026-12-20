@@ -38,7 +38,7 @@ _ARROW_CLASSES = frozenset({
 })
 _SIDEWAYS_ONLY = frozenset({"QQuickTextInput"})  # a one-line field moves its cursor with Left and Right, not Up and Down
 _VERTICAL = frozenset({Qt.Key.Key_Up, Qt.Key.Key_Down})
-COMBO = frozenset({"start", "back"})  # held together for COMBO_HOLD_MS: the launcher comes back over a running game
+COMBO = frozenset({"start", "back"})  # held together for COMBO_HOLD_MS: the launcher comes back in front
 COMBO_HOLD_MS = 1000
 REPEAT_DELAY_MS = 400
 REPEAT_INTERVAL_MS = 90
@@ -229,7 +229,7 @@ class Gamepad(QObject):
             self._combo_hold.stop()
 
     def _combo_done(self) -> None:
-        QMetaObject.invokeMethod(self._window, "showRunningGame", Qt.ConnectionType.DirectConnection)
+        QMetaObject.invokeMethod(self._window, "bringBack", Qt.ConnectionType.DirectConnection)
 
     def press(self, control: str) -> None:
         self._track_combo(control, True)
