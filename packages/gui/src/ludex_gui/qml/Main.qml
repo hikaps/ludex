@@ -20,7 +20,9 @@ ApplicationWindow {
     property bool showRunning: false
     // How the window last showed (a minimized window comes back like this, maximized or not).
     property int restoreVisibility: consoleMode ? Window.FullScreen : Window.Windowed
-    onVisibilityChanged: if (visibility === Window.Windowed || visibility === Window.Maximized || visibility === Window.FullScreen) restoreVisibility = visibility
+    onVisibilityChanged: function () {
+        if (win.visibility === Window.Windowed || win.visibility === Window.Maximized || win.visibility === Window.FullScreen) restoreVisibility = win.visibility
+    }
     readonly property bool runningScreen: consoleMode && showRunning && backend.nowPlaying.gameId !== undefined
     readonly property var libraryPage: section === "installed" ? installedPage : library
     readonly property bool gameOpen: backend.current.gameId !== undefined

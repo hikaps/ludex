@@ -4,6 +4,10 @@ All notable changes to ludex are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- **gui:** two QML warnings in the launcher's log: a layout loop on plugin pages ("Detected recursive rearrange") and a deprecated signal parameter in the window's minimize/restore handling.
+
 ## [0.69.1] - 2026-12-19
 
 ### Fixed
